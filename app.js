@@ -5949,6 +5949,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     // Tách dòng nếu tiêu đề Phần / Câu hỏi bị dính liền trên một dòng ngang (bảng Word / PDF 2 cột)
     text = text
       .replace(/([^\n])\s+(?=(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])\b)/g, '$1\n')
+      .replace(/(^|\n)((?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])[^\n]*?)\s+(?=(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question)\s*\d+\s*[:.)\/\-]\s*\S)(?![^()]*\))/gi, '$1$2\n')
       .replace(/([^\n])\s{2,}(?=(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question)\s*\d+\s*[:.)\/\-])/gi, '$1\n')
       .replace(/(?:^|\n)\s*[-–—=*\s]{2,}HẾT[-–—=*\s.!]*$/gmi, '\n');
 
@@ -5982,19 +5983,21 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     const cleanedLines = [];
     const lineSecHints = [];
     let activeSecHint = null;
-    const preQCheckRe = /^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+\s*(?:[:.)\/]|[-–—])?|\[(?:Câu|Bài)\s*\d+\])/i;
+    const preQCheckRe = /^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+(?:\s*(?:[:.)\/]|[-–—])|\s+\S)|\[(?:Câu|Bài)\s*\d+\])/i;
 
     for (const line of linesWithHint) {
       const trimmed = line.trim();
       const lower = trimmed.toLowerCase();
-      const hasSectionKeywords = /(?:trắc\s*nghiệm|tự\s*luận|trả\s*lời\s*ngắn|đúng\s*[\/\-–]?\s*sai|nhiều\s*(?:phương\s*án|lựa\s*chọn))/.test(lower);
+      const hasDSKeyword = /(?:đúng\s*(?:[,\/\-–]|\bhoặc\b|\bvà\b|\(\s*đ\s*\))?\s*sai|true\s*[\/\-–]?\s*false)/i.test(lower);
+      const hasSectionKeywords = hasDSKeyword || /(?:trắc\s*nghiệm|tự\s*luận|trả\s*lời\s*ngắn|nhiều\s*(?:phương\s*án|lựa\s*chọn))/.test(lower);
       const isSectionBanner = (
-        /^(?:[*•+\-–—\s]*)?(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])(?:\s*[.:–\-\/]|\s+|$)/i.test(trimmed) ||
-        (/^(?:[*•+\-–—\s]*)?(?:[IVX]+|[A-D])\s*[.):\/]\s+/.test(trimmed) && hasSectionKeywords && trimmed.length < 110) ||
-        (hasSectionKeywords && trimmed.length < 85 && !/[?]/.test(trimmed) && !/\bA\s*[.:)]/.test(trimmed))
+        /^(?:[*•+\-–—\s]*)?(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])(?:\s*[.:–\-\/(]|\s+|$)/i.test(trimmed) ||
+        (/^(?:[*•+\-–—\s]*)?(?:[IVX]+|[A-D])\s*[.):\/]\s+/.test(trimmed) && hasSectionKeywords && trimmed.length < 130) ||
+        (hasSectionKeywords && trimmed.length < 100 && !/[?]/.test(trimmed) && !/\bA\s*[.:)]/.test(trimmed))
       );
-      if (isSectionBanner && !/\b(?:Câu(?:\s*(?:số|hỏi))?|Bài)\s*\d+/i.test(trimmed)) {
-        if (/đúng\s*[\/\-–]?\s*sai/.test(lower)) activeSecHint = 'dung_sai';
+      const isQuestionBodyLine = preQCheckRe.test(trimmed) || /^\s*(?:[*•+\-]+\s*)?\d{1,3}\s*(?:[.):]|[-–—]\s+|\s{3,})\s*\S/.test(trimmed);
+      if (isSectionBanner && !isQuestionBodyLine) {
+        if (hasDSKeyword) activeSecHint = 'dung_sai';
         else if (/trả\s*lời\s*ngắn/.test(lower)) activeSecHint = 'tra_loi_ngan';
         else if (/tự\s*luận/.test(lower)) activeSecHint = 'tu_luan';
         else if (/trắc\s*nghiệm|nhiều\s*(?:phương\s*án|lựa\s*chọn)/.test(lower)) activeSecHint = 'trac_nghiem';
@@ -6020,7 +6023,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     const numStartLineRe = /^\s*(?:[*•+\-]+\s*)?(\d{1,3})\s*(?:[.):]|[-–—]\s+|\s{3,})\s*\S/;
     const hasBlockContentHint = (txt) => (
       /(?:^|\n)\s*[*]?[A-D]\s*[.:)]\s+/.test(txt) ||
-      /(?:^|\n)\s*[a-d]\s*[.)]\s+/.test(txt) ||
+      /(?:^|\n)\s*[a-dA-D]\s*[.)]\s+/.test(txt) ||
+      /\((?:Đ|S|Đúng|Sai)\)/i.test(txt) ||
       /\?/.test(txt) ||
       /(?:Đáp\s*án|Lời\s*giải)/i.test(txt)
     );
@@ -6069,20 +6073,21 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         if (nVal >= 1 && nVal <= 200) {
           const lookahead = cleanedLines.slice(li, Math.min(cleanedLines.length, li + 7)).join('\n');
           const isSectionSwitch = Boolean(hintHere && hintHere !== currentHint);
-          const isSectionEssayOrShort = Boolean(hintHere && hintHere !== 'trac_nghiem');
+          const isSectionEssayOrShort = Boolean(hintHere && (hintHere === 'tu_luan' || hintHere === 'tra_loi_ngan'));
           const prevLine = currentBuf.length > 0 ? currentBuf[currentBuf.length - 1] : '';
           const looksLikeInlineListItem = /(?:sau\s*đây|gồm|những\s*(?:ý|phát\s*biểu|bước|yêu\s*cầu)|như\s*sau)\s*[:.]\s*$/i.test(prevLine);
+          const insideExplicitDSQuestion = (hintHere === 'dung_sai' || currentHint === 'dung_sai') && currentBuf.length > 0 && qStartLineRe.test(currentBuf[0]);
           const hasRestartHint =
             /(?:^|\n)\s*2\s*[.):]\s+\S/.test(lookahead) ||
             /^\s*\d+\s*[.):]\s*(?:Em\s+hãy|Hãy|Trình\s*bày|Phân\s*tích|Nêu|Giải\s*thích|So\s*sánh|Viết|Tính|Tìm|Cho\s*biết|Vì\s*sao|Tại\s*sao|Thế\s*nào)/i.test(line);
-          const isRestartedOne = nVal === 1 && lastQNum >= 4 && !looksLikeInlineListItem && (hasBlockContentHint(lookahead) || hasRestartHint);
+          const isRestartedOne = !insideExplicitDSQuestion && nVal === 1 && lastQNum >= 4 && !looksLikeInlineListItem && (hasBlockContentHint(lookahead) || hasRestartHint);
           if (explicitQLineCount >= 2) {
-            if (nVal === lastQNum + 1 || isSectionSwitch || isRestartedOne || (isSectionEssayOrShort && nVal <= 50) || (nVal > lastQNum && hasBlockContentHint(lookahead))) {
+            if (!insideExplicitDSQuestion && (nVal === lastQNum + 1 || isSectionSwitch || isRestartedOne || (isSectionEssayOrShort && nVal <= 50) || (nVal > lastQNum && hasBlockContentHint(lookahead)))) {
               isNewQuestion = true;
               lastQNum = nVal;
             }
           } else if (numericOnlyLineCount >= 2) {
-            if (nVal === 1 || nVal === lastQNum + 1 || isSectionSwitch || hasBlockContentHint(lookahead)) {
+            if (!insideExplicitDSQuestion && (nVal === 1 || nVal === lastQNum + 1 || isSectionSwitch || hasBlockContentHint(lookahead))) {
               isNewQuestion = true;
               lastQNum = nVal;
             }
@@ -6126,8 +6131,11 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       const origBlock = typeof entry === 'string' ? entry : entry.text;
       const secHint = typeof entry === 'string' ? null : entry.secHint;
 
-      // Gộp trường hợp chữ cái đáp án đứng 1 mình trên 1 dòng (A.\nNội dung A) và tách đáp án nằm chung 1 dòng ngang
-      const preJoinedBlock = origBlock.replace(/(^|\n)\s*([*]?[A-D]\s*[.:)])\s*\n\s*(?![*]?[A-D]\s*[.:)])([^\n]+)/g, '$1$2 $3');
+      // Gộp trường hợp chữ cái đáp án đứng 1 mình trên 1 dòng (A.\nNội dung A, a)\nPhát biểu a) và tách đáp án nằm chung 1 dòng ngang
+      let preJoinedBlock = origBlock.replace(/(^|\n)\s*([*]?[A-Da-d]\s*[.:)])\s*\n\s*(?![*]?[A-Da-d]\s*[.:)])([^\n]+)/g, '$1$2 $3');
+      if (!/(?:^|\n)\s*[*]?a[.)]\s+/i.test(preJoinedBlock) && /\n\s*[*]?b[.)]\s+/i.test(preJoinedBlock)) {
+        preJoinedBlock = preJoinedBlock.replace(/^([^\n]+?\S)\s+([*]?a[.)]\s+[^\n]+)/i, '$1\n$2');
+      }
       const block = preJoinedBlock.replace(/(?:^|\n)([^\n]*)/g, (full, line) => {
         if (!line) return full;
         const prefix = full.startsWith('\n') ? '\n' : '';
@@ -6198,37 +6206,102 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           .trim();
       };
 
-      // 5. Kiểm tra dạng Đúng - Sai (có a), b), c), d) kèm (Đ)/(S), hoặc trong PHẦN Đúng/Sai, hoặc chữ thường a) b) không trùng A. B. C. D.)
-      const dsMatchesParen = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)];
-      const dsMatchesLower = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/g)];
-      const dsMatchesDotInSec = (secHint === 'dung_sai')
-        ? [...mainContent.matchAll(/(?:^|\n)\s*([a-d])[.)][:\s]+([\s\S]*?)(?=(?:\n\s*[a-d][.)])|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)]
+      // 5. Kiểm tra dạng Đúng - Sai (a)/b)/c)/d), a./b./c./d., A./B./C./D., Ý a/b, 1./2./3./4., hoặc bảng Đúng|Sai)
+      const parseDSAnsList = (ansStr) => {
+        if (!ansStr) return [];
+        const matches = [...String(ansStr).matchAll(/(?:^|[\s,;\/\-|a-d1-4.:)]+)(ĐÚNG|SAI|TRUE|FALSE|Đ|S)(?=$|[\s,;\/\-|])/gi)];
+        return matches.map(m => {
+          const v = m[1].toUpperCase();
+          return (v === 'Đ' || v === 'ĐÚNG' || v === 'TRUE');
+        });
+      };
+      const cleanDSContentForMatch = mainContent
+        .replace(/(?:^|\n)\s*(?:STT\s+|Ý\s+)?(?:Nội\s+dung(?:\s+phát\s+biểu)?|Phát\s+biểu|Mệnh\s+đề)\s+Đúng\s+Sai\s*(?=\n|$)/gi, '');
+      const parsedDSAnsTokens = parseDSAnsList(explicitAns);
+      const hasDSAnsPattern = parsedDSAnsTokens.length >= 2;
+      const hasDungSaiStemCue = /(?:đúng\s*[\/,\-–]?\s*(?:hay|hoặc)?\s*sai|tính\s+đúng\s*[\/\-–]?\s*sai|mỗi\s+ý\s*[a-d].*(?:đúng|sai)|xét\s+(?:tính\s+)?đúng\s*sai)/i.test(mainContent.split('\n')[0] || '');
+
+      const dsMatchesParen = [...cleanDSContentForMatch.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)];
+      const dsMatchesLower = [...cleanDSContentForMatch.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/g)];
+      const dsMatchesDotOrColon = [...cleanDSContentForMatch.matchAll(/(?:^|\n)\s*([a-d])[.)][:\s]*([\s\S]*?)(?=(?:\n\s*[a-d][.)])|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)];
+      const dsMatchesAltInSec = (secHint === 'dung_sai' || hasDungSaiStemCue)
+        ? [...cleanDSContentForMatch.matchAll(/(?:^|\n)\s*(?:Ý\s*([a-d])|([1-4])\s*[.)]|([-•+]))[:\s]+([\s\S]*?)(?=(?:\n\s*(?:Ý\s*[a-d]|[1-4]\s*[.)]|[-•+])\s+)|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)]
+            .map(m => [m[0], m[1] || m[2] || m[3] || 'a', m[4]])
         : [];
-      const dsMatchesAny = dsMatchesParen.length >= 2 ? dsMatchesParen : dsMatchesDotInSec;
-      const hasUpperABCD = /(?:^|\n)\s*[*]?\s*[A-D]\s*[.:)]\s+/.test(mainContent);
-      const hasDSInlineMarkers = dsMatchesAny.some(m => /\((?:Đ|S|Đúng|Sai)\)/i.test(m[0]));
-      const hasDSAnsPattern = Boolean(explicitAns && /^[ĐDS\s,;\/\-|]+$/i.test(explicitAns));
+      const hasDSInlineMarkersOnBlock = /\((?:Đ|S|Đúng|Sai)\)|\[(?:Đ|S|Đúng|Sai)\]/i.test(cleanDSContentForMatch);
+      const isDSContext = (secHint === 'dung_sai' || hasDSInlineMarkersOnBlock || hasDSAnsPattern || hasDungSaiStemCue);
+
+      let dsMatchesAny = [];
+      if (dsMatchesParen.length >= 2) {
+        dsMatchesAny = dsMatchesParen;
+      } else if (isDSContext && dsMatchesDotOrColon.length >= 2) {
+        dsMatchesAny = dsMatchesDotOrColon;
+      } else if (dsMatchesAltInSec.length >= 2) {
+        dsMatchesAny = dsMatchesAltInSec;
+      }
+      const hasUpperABCD = /(?:^|\n)\s*[*]?\s*[A-D]\s*[.:)]\s+/.test(cleanDSContentForMatch);
+      const hasDSInlineMarkers = dsMatchesAny.some(m => /\((?:Đ|S|Đúng|Sai)\)|\[(?:Đ|S|Đúng|Sai)\]/i.test(m[0]));
+
+      // Kiểm tra thêm trường hợp Đúng/Sai 2 lựa chọn (A. Đúng / B. Sai) hoặc từng dòng phát biểu trong bảng PHẦN Đúng/Sai
+      const twoOptDSMatch = [...cleanDSContentForMatch.matchAll(/(?:^|\n)\s*([*]?)\s*([A-B])\s*[.:)]\s*(Đúng|Sai|True|False)\b/gi)];
+      const isTwoOptTrueFalse = twoOptDSMatch.length === 2 &&
+        twoOptDSMatch[0][3].toLowerCase() !== twoOptDSMatch[1][3].toLowerCase();
+
+      let dsTableRowItems = [];
+      if (dsMatchesAny.length < 2 && !isTwoOptTrueFalse && !hasUpperABCD && secHint === 'dung_sai') {
+        const bodyLines = cleanDSContentForMatch.split('\n').map(l => l.trim()).filter(Boolean);
+        if (bodyLines.length >= 3) {
+          dsTableRowItems = bodyLines.slice(1).map((ln, li_t) => [ln, String.fromCharCode(97 + li_t), ln]);
+        }
+      }
+
       const hasDSFormat =
-        (dsMatchesAny.length >= 2 && (hasDSInlineMarkers || secHint === 'dung_sai' || hasDSAnsPattern)) ||
-        (dsMatchesLower.length >= 2 && !hasUpperABCD);
+        (dsMatchesLower.length >= 2 && !hasUpperABCD) ||
+        (dsMatchesAny.length >= 2 && (isDSContext || hasDSInlineMarkers)) ||
+        dsTableRowItems.length >= 2 ||
+        isTwoOptTrueFalse;
 
       if (hasDSFormat) {
-        const usedMatches = dsMatchesLower.length >= 2 ? dsMatchesLower : dsMatchesAny;
-        const qTextMatch = mainContent.match(/^(?:(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+|\d{1,3})\s*(?:[:.)\/]|[-–—])?\s*)?([\s\S]*?)(?=\n\s*[a-d][.)])/i);
-        const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
-        const ansTokens = explicitAns ? explicitAns.split(/[\s,;\/\-|]+/).map(t => t.trim().toUpperCase()).filter(Boolean) : [];
+        if (isTwoOptTrueFalse) {
+          const stemOnly = cleanDSContentForMatch.split('\n')[0] || '';
+          const starredTrue = twoOptDSMatch.some(m => m[1] === '*' && /đúng|true/i.test(m[3]));
+          const ansIsTrue = explicitAns ? /^(?:Đ|ĐÚNG|TRUE|A)/i.test(explicitAns.trim()) : starredTrue;
+          parsedList.push({
+            id: 'q_import_' + Date.now() + '_' + idx,
+            subjectId: defaultSubjectId,
+            grade,
+            type: 'dung_sai',
+            difficulty,
+            score: 1.0,
+            questionText: cleanQText(stemOnly),
+            items: [{ text: cleanQText(stemOnly), isCorrect: ansIsTrue }],
+            explanation,
+            checked: true
+          });
+          return;
+        }
+        const usedMatches = dsMatchesLower.length >= 2 && !hasUpperABCD
+          ? dsMatchesLower
+          : (dsMatchesAny.length >= 2 ? dsMatchesAny : dsTableRowItems);
+        const splitPos = usedMatches.length > 0 ? cleanDSContentForMatch.indexOf(usedMatches[0][0]) : -1;
+        const rawStem = splitPos > 0 ? cleanDSContentForMatch.slice(0, splitPos) : (cleanDSContentForMatch.split('\n')[0] || '');
+        const questionText = rawStem.trim() || 'Xác định tính Đúng / Sai của các phát biểu sau:';
         const items = usedMatches.slice(0, 4).map((m, mIdx) => {
-          let itText = m[2].trim();
+          let itText = String(m[2] || '').trim();
           let isCorrect = mIdx % 2 === 0;
-          if (/\((?:S|Sai)\)/i.test(itText)) {
+          if (/[[(]\s*(?:S|Sai)\s*[\])]/i.test(itText) || /\s{2,}(?:S|Sai)\s*$/i.test(itText)) {
             isCorrect = false;
-            itText = itText.replace(/\((?:S|Sai)\)/i, '').trim();
-          } else if (/\((?:Đ|Đúng)\)/i.test(itText)) {
+            itText = itText.replace(/[[(]\s*(?:S|Sai)\s*[\])]/gi, '').replace(/\s{2,}(?:S|Sai)\s*$/i, '').trim();
+          } else if (/[[(]\s*(?:Đ|Đúng)\s*[\])]/i.test(itText) || /\s{2,}(?:Đ|Đúng)\s*$/i.test(itText)) {
             isCorrect = true;
-            itText = itText.replace(/\((?:Đ|Đúng)\)/i, '').trim();
-          } else if (ansTokens[mIdx]) {
-            isCorrect = (ansTokens[mIdx] === 'Đ' || ansTokens[mIdx] === 'D' || ansTokens[mIdx] === 'ĐÚNG' || ansTokens[mIdx] === 'TRUE');
+            itText = itText.replace(/[[(]\s*(?:Đ|Đúng)\s*[\])]/gi, '').replace(/\s{2,}(?:Đ|Đúng)\s*$/i, '').trim();
+          } else if (parsedDSAnsTokens[mIdx] !== undefined) {
+            isCorrect = parsedDSAnsTokens[mIdx];
           }
+          itText = itText
+            .replace(/^(?:[a-d1-4]\s{3,}|(?:Ý|Mệnh\s*đề)\s*[a-d1-4]\s*[:.)]?\s*)/i, '')
+            .replace(/\s{2,}Đúng\s+Sai\s*$/i, '')
+            .trim();
           return { text: itText, isCorrect };
         });
 
@@ -6305,6 +6378,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         questionText += '\n' + lines.slice(1).join('\n');
       }
       const cleanedFinalText = cleanQText(questionText);
+      if (!cleanedFinalText || cleanedFinalText.length < 3) return;
       const hasExplicitQPrefix = qStartLineRe.test(origBlock) || numStartLineRe.test(origBlock);
       const looksLikeNonQuestionBoilerplate = !hasExplicitQPrefix && !explicitAns && !/\?/.test(cleanedFinalText) && (
         cleanedFinalText.length < 10 ||
@@ -6312,7 +6386,29 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       );
       if (looksLikeNonQuestionBoilerplate) return;
 
-      if (explicitAns || secHint === 'tra_loi_ngan') {
+      const looksLikeSingleTrueFalseRow = /\s{2,}Đúng\s+Sai\s*$|Đúng\s*\[\s*\]\s*Sai\s*\[\s*\]|[[(]\s*(?:Đúng\s*[\/|]\s*Sai|Đ\s*\/\s*S)\s*[\])]/i.test(cleanedFinalText);
+      if ((secHint === 'dung_sai' || looksLikeSingleTrueFalseRow) && !/Tự\s*luận/i.test(cleanedFinalText)) {
+        const isTrueSingle = /[[(]\s*(?:S|Sai)\s*[\])]/i.test(cleanedFinalText) || (explicitAns && /^(?:S|SAI|FALSE)/i.test(explicitAns.trim()))
+          ? false
+          : true;
+        const singleCleanStmt = cleanedFinalText
+          .replace(/[[(]\s*(?:Đ|S|Đúng|Sai|Đúng\s*[\/|]\s*Sai|Đ\s*\/\s*S)\s*[\])]/gi, '')
+          .replace(/Đúng\s*\[\s*\]\s*Sai\s*\[\s*\]/gi, '')
+          .replace(/\s{2,}(?:Đúng\s+Sai|Đúng|Sai|Đ|S)\s*$/i, '')
+          .trim();
+        parsedList.push({
+          id: 'q_import_' + Date.now() + '_' + idx,
+          subjectId: defaultSubjectId,
+          grade,
+          type: 'dung_sai',
+          difficulty,
+          score: 1.0,
+          questionText: singleCleanStmt,
+          items: [{ text: singleCleanStmt, isCorrect: isTrueSingle }],
+          explanation,
+          checked: true
+        });
+      } else if (explicitAns || secHint === 'tra_loi_ngan') {
         parsedList.push({
           id: 'q_import_' + Date.now() + '_' + idx,
           subjectId: defaultSubjectId,
@@ -6381,7 +6477,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       // Loại câu hỏi
       const rawType = String(pickCol(row, ['Loại câu hỏi', 'Loại', 'Dạng', 'type'])).toLowerCase();
       let type = 'trac_nghiem';
-      if (rawType.includes('đúng sai') || rawType.includes('dung_sai')) type = 'dung_sai';
+      if (/đúng\s*[\/,\-–]?\s*(?:hoặc\s*|và\s*)?sai|dung[_\s-]?sai|true[_\s-]?false|đ\s*\/\s*s/i.test(rawType)) type = 'dung_sai';
       else if (rawType.includes('ngắn') || rawType.includes('tra_loi_ngan')) type = 'tra_loi_ngan';
       else if (rawType.includes('tự luận') || rawType.includes('tu_luan')) type = 'tu_luan';
 
