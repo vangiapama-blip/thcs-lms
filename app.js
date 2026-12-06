@@ -5952,20 +5952,24 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       .replace(/([^\n])\s{2,}(?=(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question)\s*\d+\s*[:.)\/\-])/gi, '$1\n')
       .replace(/(?:^|\n)\s*[-–—=*\s]{2,}HẾT[-–—=*\s.!]*$/gmi, '\n');
 
-    // Thu thập Bảng đáp án tổng hợp ở cuối đề (nếu có) trước khi tách câu hỏi
+    // Thu thập Bảng đáp án / Hướng dẫn chấm tổng hợp ở cuối đề (nếu có) trước khi tách câu hỏi
     const footerAnswerMap = {};
-    const footerAnsHeading = text.match(/\n\s*(?:[-=*\s]*)(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN(?:\s+(?:ĐỀ|CHUẨN|THAM\s+KHẢO|CHI\s+TIẾT))?)\s*[:.]?\s*\n([\s\S]+)$/i);
-    if (footerAnsHeading && footerAnsHeading.index > text.length * 0.45) {
+    const footerAnsHeading = text.match(/\n\s*(?:[-=*\s]*)(?:BẢNG\s+ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM(?:\s*(?:&|VÀ)\s*THANG\s*ĐIỂM)?|THANG\s*ĐIỂM|ĐÁP\s+ÁN(?:\s+(?:VÀ\s+(?:THANG\s*ĐIỂM|HƯỚNG\s+DẪN\s+CHẤM)|ĐỀ|CHUẨN|THAM\s+KHẢO|CHI\s+TIẾT))?)\s*[:.]?\s*\n([\s\S]+)$/i);
+    if (footerAnsHeading && footerAnsHeading.index > text.length * 0.4) {
       const tail = footerAnsHeading[1];
       const hasFullQuestionOpts = /(?:^|\n)\s*A\s*[.:)]\s+[^\n]{4,}\n\s*B\s*[.:)]\s+/i.test(tail);
-      const hasDSQuestionOpts = /(?:^|\n)\s*[a-d]\)\s+[^\n]{4,}[\s\S]{0,200}\n\s*[b-d]\)\s+[^\n]{4,}/i.test(tail);
+      const hasDSQuestionOpts = /(?:^|\n)\s*[a-d]\)\s+[^\n]{15,}[\s\S]{0,200}\n\s*[b-d]\)\s+[^\n]{15,}/i.test(tail);
+      const nonKeyTail = tail
+        .split('\n')
+        .filter(l => (l.match(/(?:Câu\s*)?\d{1,3}\s*[-.:)]\s*[A-D]\b/gi) || []).length < 2)
+        .join('\n');
       const hasNextSectionOrStem =
         /(?:^|\n)\s*(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])\b/i.test(tail) ||
         /(?:^|\n)\s*[IVX]+\s*[.:)]\s*(?:TỰ\s*LUẬN|ĐÚNG\s*[\/\-–]?\s*SAI|TRẮC\s*NGHIỆM|TRẢ\s*LỜI\s*NGẮN)/i.test(tail) ||
-        /(?:^|\n)\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question)\s*\d+\s*[:.)\/]\s*[^\n]{25,}/i.test(tail) ||
-        /(?:^|\n)\s*\d{1,3}\s*[.)]\s+[^\n]{30,}/.test(tail);
+        /(?:^|\n)\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question)\s*\d+\s*[:.)\/]\s*[^\n]{25,}/i.test(nonKeyTail) ||
+        /(?:^|\n)\s*\d{1,3}\s*[.)]\s+[^\n]{30,}/.test(nonKeyTail);
       const ansPairs = [...tail.matchAll(/(?:Câu\s*)?(\d{1,3})\s*[-.:)]\s*([A-D])\b/gi)];
-      if (!hasFullQuestionOpts && !hasDSQuestionOpts && !hasNextSectionOrStem && ansPairs.length >= 2) {
+      if (!hasFullQuestionOpts && !hasDSQuestionOpts && !hasNextSectionOrStem && (ansPairs.length >= 2 || /BẢNG\s+ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM|THANG\s*ĐIỂM/i.test(footerAnsHeading[0]))) {
         ansPairs.forEach(m => {
           footerAnswerMap[parseInt(m[1], 10)] = m[2].toUpperCase();
         });
@@ -5978,6 +5982,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     const cleanedLines = [];
     const lineSecHints = [];
     let activeSecHint = null;
+    const preQCheckRe = /^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+\s*(?:[:.)\/]|[-–—])?|\[(?:Câu|Bài)\s*\d+\])/i;
 
     for (const line of linesWithHint) {
       const trimmed = line.trim();
@@ -5995,6 +6000,18 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         else if (/trắc\s*nghiệm|nhiều\s*(?:phương\s*án|lựa\s*chọn)/.test(lower)) activeSecHint = 'trac_nghiem';
         continue;
       }
+      // Bỏ qua các dòng hướng dẫn quy chế thi / chân trang để không bị nhận nhầm thành câu Tự luận
+      const isInstructionLine = !preQCheckRe.test(trimmed) && !/\bA\s*[.:)]/.test(trimmed) && (
+        /^(?:Thí\s*sinh|Học\s*sinh)\s+(?:trả\s*lời\s+từ\s+câu|không\s+được\s+sử\s+dụng|chỉ\s+chọn|chọn\s+một\s+phương\s*án|chọn\s+đúng\s+hoặc\s+sai)/i.test(trimmed) ||
+        /^Mỗi\s+câu\s+hỏi\s+(?:thí\s*sinh|học\s*sinh)\s+chỉ\s+(?:chọn|được\s+chọn)/i.test(trimmed) ||
+        /^Trong\s+mỗi\s+ý\s*[a-d]\b/i.test(trimmed) ||
+        /^(?:Khoanh\s+tròn|Hãy\s+chọn|Chọn)\s+(?:chữ\s+cái|phương\s+án|đáp\s+án)\s+(?:đứng\s+trước|đúng\s+nhất)[^?]{0,80}[:.]?\s*$/i.test(trimmed) ||
+        /^\(?(?:Cán\s*bộ\s*coi\s*thi|Giám\s*thị)\s+không\s+giải\s+thích\s+gì\s+thêm\)?\.?$/i.test(trimmed) ||
+        /^(?:[-–—=*\s]*)HẾT(?:[-–—=*\s.!]*)$/i.test(trimmed) ||
+        /^(?:Người\s+ra\s+đề|Tổ\s+trưởng|Duyệt\s+của\s+BGH)\s*[:.]?\s*$/i.test(trimmed)
+      );
+      if (isInstructionLine) continue;
+
       cleanedLines.push(line);
       lineSecHints.push(activeSecHint);
     }
@@ -6086,8 +6103,13 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     }
     flushBuf();
 
-    // Loại bỏ phần tiêu đề chung ở đầu đề thi (VD: TRƯỜNG THCS..., ĐỀ KIỂM TRA...) nếu có nhiều block Câu hỏi theo sau
-    if (rawBlocks.length > 1 && !qStartLineRe.test(rawBlocks[0].text) && !numStartLineRe.test(rawBlocks[0].text)) {
+    // Loại bỏ các block tiêu đề chung / hướng dẫn ở đầu đề thi nếu phía sau có câu hỏi
+    while (
+      rawBlocks.length > 1 &&
+      !qStartLineRe.test(rawBlocks[0].text) &&
+      !numStartLineRe.test(rawBlocks[0].text) &&
+      !hasBlockContentHint(rawBlocks[0].text)
+    ) {
       rawBlocks = rawBlocks.slice(1);
     }
 
@@ -6177,8 +6199,12 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       };
 
       // 5. Kiểm tra dạng Đúng - Sai (có a), b), c), d) kèm (Đ)/(S), hoặc trong PHẦN Đúng/Sai, hoặc chữ thường a) b) không trùng A. B. C. D.)
-      const dsMatchesAny = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)];
+      const dsMatchesParen = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)];
       const dsMatchesLower = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/g)];
+      const dsMatchesDotInSec = (secHint === 'dung_sai')
+        ? [...mainContent.matchAll(/(?:^|\n)\s*([a-d])[.)][:\s]+([\s\S]*?)(?=(?:\n\s*[a-d][.)])|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)]
+        : [];
+      const dsMatchesAny = dsMatchesParen.length >= 2 ? dsMatchesParen : dsMatchesDotInSec;
       const hasUpperABCD = /(?:^|\n)\s*[*]?\s*[A-D]\s*[.:)]\s+/.test(mainContent);
       const hasDSInlineMarkers = dsMatchesAny.some(m => /\((?:Đ|S|Đúng|Sai)\)/i.test(m[0]));
       const hasDSAnsPattern = Boolean(explicitAns && /^[ĐDS\s,;\/\-|]+$/i.test(explicitAns));
@@ -6188,7 +6214,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       if (hasDSFormat) {
         const usedMatches = dsMatchesLower.length >= 2 ? dsMatchesLower : dsMatchesAny;
-        const qTextMatch = mainContent.match(/^(?:(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+|\d{1,3})\s*(?:[:.)\/]|[-–—])?\s*)?([\s\S]*?)(?=\n\s*[a-d]\))/i);
+        const qTextMatch = mainContent.match(/^(?:(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+|\d{1,3})\s*(?:[:.)\/]|[-–—])?\s*)?([\s\S]*?)(?=\n\s*[a-d][.)])/i);
         const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
         const ansTokens = explicitAns ? explicitAns.split(/[\s,;\/\-|]+/).map(t => t.trim().toUpperCase()).filter(Boolean) : [];
         const items = usedMatches.slice(0, 4).map((m, mIdx) => {
@@ -6272,12 +6298,19 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         return;
       }
 
-      // 7. Kiểm tra dạng Trả lời ngắn hoặc Tự luận
+      // 7. Kiểm tra dạng Trả lời ngắn hoặc Tự luận (tránh tạo câu ảo từ dòng tiêu đề / chú thích không phải câu hỏi)
       const lines = mainContent.split('\n').map(l => l.trim()).filter(l => l);
       let questionText = lines[0] || '';
       if (lines.length > 1) {
         questionText += '\n' + lines.slice(1).join('\n');
       }
+      const cleanedFinalText = cleanQText(questionText);
+      const hasExplicitQPrefix = qStartLineRe.test(origBlock) || numStartLineRe.test(origBlock);
+      const looksLikeNonQuestionBoilerplate = !hasExplicitQPrefix && !explicitAns && !/\?/.test(cleanedFinalText) && (
+        cleanedFinalText.length < 10 ||
+        /^(?:UBND|SỞ\s+GD|PHÒNG\s+GD|TRƯỜNG\s+TH|ĐỀ\s+(?:KIỂM\s+TRA|THI)|MÔN\s*:|HỌ\s+(?:VÀ\s+)?TÊN\s*:|LỚP\s*:|THỜI\s+GIAN\s*:|ĐIỂM\s*:|LỜI\s+PHÊ\s*:|Ghi\s+chú\s*:|Chú\s+ý\s*:)/i.test(cleanedFinalText)
+      );
+      if (looksLikeNonQuestionBoilerplate) return;
 
       if (explicitAns || secHint === 'tra_loi_ngan') {
         parsedList.push({
@@ -6287,7 +6320,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           type: 'tra_loi_ngan',
           difficulty,
           score: 0.5,
-          questionText: cleanQText(questionText),
+          questionText: cleanedFinalText,
           correctAnswer: explicitAns || '',
           correctAnswerText: explicitAns || '',
           explanation,
@@ -6301,7 +6334,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           type: 'tu_luan',
           difficulty,
           score: 1.0,
-          questionText: cleanQText(questionText),
+          questionText: cleanedFinalText,
           explanation: explanation || 'Hướng dẫn chấm bài tự luận',
           checked: true
         });
@@ -21999,29 +22032,29 @@ render_ai_geometry(dom) {
               <label style="font-weight: 600; font-size:0.83rem; color:#1e293b; display:block; margin-bottom:0.35rem;">📝 Dạng Câu Hỏi:</label>
               <div class="popover-wrapper" style="position:relative;">
                 <button type="button" id="btn-popover-qtype" style="width:100%; text-align:left; padding:0.6rem 0.85rem; border-radius:10px; border:1.5px solid #cbd5e1; background:#fff; font-size:0.85rem; color:#1e293b; display:flex; justify-content:space-between; align-items:center; cursor:pointer; font-weight:500; transition:all 0.2s ease;">
-                  <span id="label-popover-qtype">☑ Tất cả dạng câu hỏi</span>
+                  <span id="label-popover-qtype">☐ Chưa chọn Dạng câu hỏi</span>
                   <span style="font-size:0.7rem; color:#64748b;">▼</span>
                 </button>
                 <div id="dropdown-popover-qtype" class="popover-dropdown" style="display:none; position:absolute; top:calc(100% + 4px); left:0; width:100%; max-height:200px; overflow-y:auto; background:#ffffff; border:1.5px solid #cbd5e1; border-radius:12px; box-shadow:0 12px 30px rgba(0,0,0,0.15); z-index:999999; padding:0.5rem;">
                   <label style="display:flex; align-items:center; gap:0.55rem; padding:0.45rem 0.55rem; border-radius:8px; cursor:pointer; font-size:0.83rem; background:#f0fdf4; margin-bottom:0.3rem;">
-                    <input type="checkbox" id="chk-qtype-all" checked style="width:16px; height:16px; accent-color:#059669;">
+                    <input type="checkbox" id="chk-qtype-all" style="width:16px; height:16px; accent-color:#059669;">
                     <strong style="color:#166534;">☑ Chọn Tất Cả Dạng Câu Hỏi</strong>
                   </label>
                   <hr style="margin:0.25rem 0; border:none; border-top:1px solid #e2e8f0;">
                   <label style="display:flex; align-items:center; gap:0.55rem; padding:0.4rem 0.55rem; border-radius:6px; cursor:pointer; font-size:0.83rem; color:#334155;">
-                    <input type="checkbox" class="chk-qtype-item" value="trac_nghiem" checked style="width:16px; height:16px; accent-color:#059669;">
+                    <input type="checkbox" class="chk-qtype-item" value="trac_nghiem" style="width:16px; height:16px; accent-color:#059669;">
                     <span>📝 Trắc nghiệm 4 chọn 1</span>
                   </label>
                   <label style="display:flex; align-items:center; gap:0.55rem; padding:0.4rem 0.55rem; border-radius:6px; cursor:pointer; font-size:0.83rem; color:#334155;">
-                    <input type="checkbox" class="chk-qtype-item" value="dung_sai" checked style="width:16px; height:16px; accent-color:#059669;">
+                    <input type="checkbox" class="chk-qtype-item" value="dung_sai" style="width:16px; height:16px; accent-color:#059669;">
                     <span>⚖️ Trắc nghiệm Đúng - Sai</span>
                   </label>
                   <label style="display:flex; align-items:center; gap:0.55rem; padding:0.4rem 0.55rem; border-radius:6px; cursor:pointer; font-size:0.83rem; color:#334155;">
-                    <input type="checkbox" class="chk-qtype-item" value="tra_loi_ngan" checked style="width:16px; height:16px; accent-color:#059669;">
+                    <input type="checkbox" class="chk-qtype-item" value="tra_loi_ngan" style="width:16px; height:16px; accent-color:#059669;">
                     <span>✍️ Trả lời ngắn</span>
                   </label>
                   <label style="display:flex; align-items:center; gap:0.55rem; padding:0.4rem 0.55rem; border-radius:6px; cursor:pointer; font-size:0.83rem; color:#334155;">
-                    <input type="checkbox" class="chk-qtype-item" value="tu_luan" checked style="width:16px; height:16px; accent-color:#059669;">
+                    <input type="checkbox" class="chk-qtype-item" value="tu_luan" style="width:16px; height:16px; accent-color:#059669;">
                     <span>📖 Câu hỏi Tự luận</span>
                   </label>
                 </div>
@@ -22245,7 +22278,6 @@ render_ai_geometry(dom) {
       const isLesAll = modal.querySelector('#chk-lesson-all') ? modal.querySelector('#chk-lesson-all').checked : true;
       const checkedLessons = Array.from(modal.querySelectorAll('.chk-lesson-item:checked')).map(c => c.value);
 
-      const isQTypeAll = modal.querySelector('#chk-qtype-all') ? modal.querySelector('#chk-qtype-all').checked : true;
       const checkedQTypes = Array.from(modal.querySelectorAll('.chk-qtype-item:checked')).map(c => c.value);
 
       const isDiffAll = modal.querySelector('#chk-diff-all') ? modal.querySelector('#chk-diff-all').checked : true;
@@ -22257,21 +22289,27 @@ render_ai_geometry(dom) {
         if (!isGradeAll && q.grade && !checkedGrades.includes(String(q.grade))) return false;
         if (!isChapAll && q.chapterId && !checkedChapters.includes(String(q.chapterId))) return false;
         if (!isLesAll && q.lessonId && !checkedLessons.includes(String(q.lessonId))) return false;
-        if (!isQTypeAll && q.type && !checkedQTypes.includes(q.type)) return false;
+        if (checkedQTypes.length === 0) return false;
+        const qTypeVal = q.type || (q.options && q.options.length > 0 ? 'trac_nghiem' : 'tu_luan');
+        if (!checkedQTypes.includes(qTypeVal)) return false;
         if (!isDiffAll && q.difficulty && !checkedDiffs.includes(q.difficulty)) return false;
         return true;
       });
-      return { pool, totalBank: baseQs.length, checkedGrades, isClassAll, checkedClasses };
+      return { pool, totalBank: baseQs.length, checkedGrades, isClassAll, checkedClasses, checkedQTypes };
     };
 
     const qCountBankInput = modal.querySelector('#rand-q-count');
     const qBankPoolInfo = modal.querySelector('#rand-qbank-pool-info');
     const btnBankAll = modal.querySelector('#btn-rand-qbank-all');
     const refreshBankPoolUI = () => {
-      const { pool, totalBank } = computeBankPool();
+      const { pool, totalBank, checkedQTypes } = computeBankPool();
       if (qCountBankInput) qCountBankInput.max = String(Math.max(pool.length, totalBank, 500));
       if (btnBankAll) btnBankAll.textContent = `Lấy tất cả (${pool.length})`;
-      if (qBankPoolInfo) qBankPoolInfo.textContent = `Khớp bộ lọc: ${pool.length} / ${totalBank} câu trong ngân hàng`;
+      if (qBankPoolInfo) {
+        qBankPoolInfo.textContent = checkedQTypes.length === 0
+          ? `⚠️ Chưa chọn Dạng câu hỏi trong bộ lọc (Ngân hàng có ${totalBank} câu)`
+          : `Khớp bộ lọc: ${pool.length} / ${totalBank} câu trong ngân hàng`;
+      }
     };
     modal.addEventListener('change', (e) => {
       if (e.target && e.target.matches('input[type="checkbox"]')) refreshBankPoolUI();
@@ -22303,7 +22341,12 @@ render_ai_geometry(dom) {
       const openTime  = modal.querySelector('#rand-open-time')?.value  || null;
       const closeTime = modal.querySelector('#rand-close-time')?.value || null;
 
-      const { pool, checkedGrades, checkedClasses } = computeBankPool();
+      const { pool, checkedGrades, checkedClasses, checkedQTypes } = computeBankPool();
+
+      if (!checkedQTypes || checkedQTypes.length === 0) {
+        this.showToast('⚠️ Vui lòng tích chọn ít nhất 1 Dạng câu hỏi trong bộ lọc!', 'warning');
+        return;
+      }
 
       const selectedGradeStr = checkedGrades.length > 0 ? checkedGrades.join(',') : 'Toàn trường';
       const selectedClassId = checkedClasses.length > 0 ? checkedClasses[0] : (classes[0] ? classes[0].id : 'all');
@@ -22494,13 +22537,13 @@ render_ai_geometry(dom) {
                   { val:'tra_loi_ngan', label:'✏️ Trả lời ngắn', color:'#b45309', bg:'#fffbeb', border:'#fde68a' },
                   { val:'tu_luan',      label:'📝 Tự luận',       color:'#6d28d9', bg:'#f5f3ff', border:'#ddd6fe' }
                 ].map(d => `
-                  <label style="display:flex;align-items:center;gap:0.35rem;padding:0.35rem 0.75rem;border-radius:9px;border:1.5px solid ${d.border};background:${d.bg};cursor:pointer;font-size:0.8rem;font-weight:600;color:${d.color};">
-                    <input type="checkbox" class="file-qtype-chk" value="${d.val}" checked style="width:14px;height:14px;accent-color:${d.color};">
-                    ${d.label}
+                  <label class="file-qtype-pill" data-qtype="${d.val}" style="display:flex;align-items:center;gap:0.35rem;padding:0.35rem 0.75rem;border-radius:9px;border:1.5px solid ${d.border};background:${d.bg};cursor:pointer;font-size:0.8rem;font-weight:600;color:${d.color};">
+                    <input type="checkbox" class="file-qtype-chk" value="${d.val}" style="width:14px;height:14px;accent-color:${d.color};">
+                    <span>${d.label}</span><span class="file-qtype-cnt" data-qtype="${d.val}" style="font-size:0.74rem;opacity:0.85;"></span>
                   </label>
                 `).join('')}
               </div>
-              <div style="font-size:0.72rem;color:#64748b;margin-top:0.3rem;">💡 Chỉ rút câu thuộc dạng đã chọn từ tệp tải lên.</div>
+              <div style="font-size:0.72rem;color:#64748b;margin-top:0.3rem;">💡 Tích chọn dạng câu hỏi muốn đưa vào đề (chỉ rút các dạng bạn tích; dạng không có trong tệp sẽ tự động tắt).</div>
             </div>
             <div>
               <label style="font-weight: 500; font-size:0.83rem; color:#0369a1; display:block; margin-bottom:0.3rem;">🎲 Số câu rút ngẫu nhiên từ tệp:</label>
@@ -22616,28 +22659,62 @@ render_ai_geometry(dom) {
       const checkedTypes = [...modal.querySelectorAll('.file-qtype-chk:checked')].map(c => c.value);
       return checkedTypes.length > 0
         ? parsedQuestionsFromFile.filter(q => checkedTypes.includes(q.type || 'trac_nghiem'))
-        : parsedQuestionsFromFile;
+        : [];
     };
 
     const syncFileCountUI = (forceSetValue = false) => {
       const totalParsed = parsedQuestionsFromFile.length;
+      const countsByType = {
+        trac_nghiem: parsedQuestionsFromFile.filter(q => (q.type || 'trac_nghiem') === 'trac_nghiem').length,
+        dung_sai: parsedQuestionsFromFile.filter(q => q.type === 'dung_sai').length,
+        tra_loi_ngan: parsedQuestionsFromFile.filter(q => q.type === 'tra_loi_ngan').length,
+        tu_luan: parsedQuestionsFromFile.filter(q => q.type === 'tu_luan').length
+      };
+      modal.querySelectorAll('.file-qtype-chk').forEach(chk => {
+        const qt = chk.value;
+        const cnt = countsByType[qt] || 0;
+        const cntSpan = modal.querySelector(`.file-qtype-cnt[data-qtype="${qt}"]`);
+        const pillEl = modal.querySelector(`.file-qtype-pill[data-qtype="${qt}"]`);
+        if (cntSpan) cntSpan.textContent = totalParsed > 0 ? ` (${cnt})` : '';
+        if (totalParsed > 0 && cnt === 0) {
+          chk.checked = false;
+          chk.disabled = true;
+          if (pillEl && pillEl.style) {
+            pillEl.style.opacity = '0.48';
+            pillEl.style.cursor = 'not-allowed';
+            pillEl.title = 'Tệp tải lên không có câu hỏi dạng này';
+          }
+        } else {
+          chk.disabled = false;
+          if (pillEl && pillEl.style) {
+            pillEl.style.opacity = '1';
+            pillEl.style.cursor = 'pointer';
+            pillEl.title = '';
+          }
+        }
+      });
+
       const checkedTypes = [...modal.querySelectorAll('.file-qtype-chk:checked')].map(c => c.value);
       const matched = checkedTypes.length > 0
         ? parsedQuestionsFromFile.filter(q => checkedTypes.includes(q.type || 'trac_nghiem'))
         : [];
       if (fileQCountInput) {
         fileQCountInput.max = String(Math.max(1000, totalParsed));
-        if ((forceSetValue || !userEditedFileQCount) && totalParsed > 0) {
-          fileQCountInput.value = String(Math.max(1, matched.length || totalParsed));
+        if ((forceSetValue || !userEditedFileQCount) && totalParsed > 0 && matched.length > 0) {
+          fileQCountInput.value = String(matched.length);
         }
       }
       if (btnRandFileAll) {
         btnRandFileAll.textContent = totalParsed > 0 ? `Lấy tất cả (${matched.length})` : 'Lấy tất cả';
       }
       if (filePoolInfo) {
-        filePoolInfo.textContent = totalParsed > 0
-          ? `Tệp có ${totalParsed} câu • Khớp dạng đang chọn: ${matched.length} câu`
-          : 'Sau khi chọn tệp, hệ thống tự cập nhật tổng số câu trong tệp';
+        if (totalParsed === 0) {
+          filePoolInfo.textContent = 'Sau khi chọn tệp, hệ thống tự cập nhật số câu từng dạng trong tệp';
+        } else if (checkedTypes.length === 0) {
+          filePoolInfo.textContent = `Tệp có ${totalParsed} câu • ⚠️ Vui lòng tích chọn ít nhất 1 dạng câu hỏi ở trên`;
+        } else {
+          filePoolInfo.textContent = `Tệp có ${totalParsed} câu • Khớp dạng đang chọn: ${matched.length} câu`;
+        }
       }
     };
 
@@ -22648,6 +22725,11 @@ render_ai_geometry(dom) {
       btnRandFileAll.onclick = () => {
         userEditedFileQCount = false;
         if (parsedQuestionsFromFile.length > 0) {
+          const checkedTypes = [...modal.querySelectorAll('.file-qtype-chk:checked')].map(c => c.value);
+          if (checkedTypes.length === 0) {
+            this.showToast('⚠️ Vui lòng tích chọn ít nhất 1 dạng câu hỏi ở trên trước!', 'warning');
+            return;
+          }
           syncFileCountUI(true);
         }
       };
@@ -23333,12 +23415,12 @@ render_ai_geometry(dom) {
                   { val:'tu_luan',      label:'📝 Tự luận',              color:'#6d28d9', bg:'#f5f3ff', border:'#ddd6fe' }
                 ].map(d => `
                   <label style="display:flex;align-items:center;gap:0.45rem;padding:0.45rem 0.9rem;border-radius:10px;border:1.5px solid ${d.border};background:${d.bg};cursor:pointer;font-size:0.83rem;font-weight:600;color:${d.color};">
-                    <input type="checkbox" class="ai-qtype-chk" value="${d.val}" checked style="width:15px;height:15px;accent-color:${d.color};">
+                    <input type="checkbox" class="ai-qtype-chk" value="${d.val}" style="width:15px;height:15px;accent-color:${d.color};">
                     ${d.label}
                   </label>
                 `).join('')}
               </div>
-              <div style="font-size:0.74rem;color:#78716c;margin-top:0.5rem;">💡 Bỏ tick dạng câu nào thì AI sẽ không ra dạng đó.</div>
+              <div style="font-size:0.74rem;color:#78716c;margin-top:0.5rem;">💡 Chỉ những dạng bạn tích chọn mới được tạo vào đề (không tự động thêm dạng khác).</div>
             </div>
 
             <!-- PHẦN 4: MA TRẬN 4 CẤP ĐỘ NHẬN THỨC THEO CHUẨN BGD -->
@@ -23509,8 +23591,8 @@ render_ai_geometry(dom) {
       const results = [];
       const gNum = parseInt(grade, 10) || 6;
       const cleanPrompt = (teacherPrompt || '').trim();
-      const targetTypes = (Array.isArray(allowedTypes) && allowedTypes.length > 0 && allowedTypes.length < 4)
-        ? allowedTypes : ['all'];
+      const targetTypes = (Array.isArray(allowedTypes) && allowedTypes.length > 0) ? allowedTypes : [];
+      if (targetTypes.length === 0) return [];
 
       let rawList = [];
       if (targetTypes.length === 1) {
@@ -23544,6 +23626,10 @@ render_ai_geometry(dom) {
         else if (idx < Math.round(count * 0.9)) lvl = 'VD';
         else lvl = 'VDC';
 
+        const dsItems = q.items || (q.type === 'dung_sai' && Array.isArray(q.options)
+          ? q.options.map((t, oi) => ({ text: t, isCorrect: Array.isArray(q.correctAnswer) ? !!q.correctAnswer[oi] : oi % 2 === 0 }))
+          : null);
+
         results.push({
           id: 'q_ai_exam_' + Date.now() + '_' + idx,
           subjectId: subId || 'toan',
@@ -23554,7 +23640,7 @@ render_ai_geometry(dom) {
           question: q.questionText,
           options: q.options || ['Lựa chọn A', 'Lựa chọn B', 'Lựa chọn C', 'Lựa chọn D'],
           correctAnswer: q.correctAnswer,
-          items: q.items || null,
+          items: dsItems,
           explanation: q.explanation || '',
           score: score,
           approved: true
