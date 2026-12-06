@@ -1388,6 +1388,318 @@ class LMSApp {
     return fullText;
   }
 
+  async extractRawLinesFromPdf(arrayBuffer) {
+    if (!window.pdfjsLib) {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js';
+        script.onload = () => {
+          if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+          }
+          resolve();
+        };
+        script.onerror = reject;
+        document.head.appendChild(script);
+      });
+    }
+    if (!window.pdfjsLib) throw new Error('Không thể nạp thư viện đọc PDF (cần kết nối mạng hoặc dùng tệp .docx / .txt).');
+
+    const loadingTask = window.pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
+    const pdf = await loadingTask.promise;
+    const pagesText = [];
+
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const textContent = await page.getTextContent();
+      const lines = [];
+      let currentLine = '';
+      let lastY = null;
+
+      (textContent.items || []).forEach(item => {
+        const str = String(item.str || '');
+        const y = (Array.isArray(item.transform) && item.transform.length >= 6) ? item.transform[5] : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+          if (currentLine.trim()) lines.push(currentLine.trim());
+          currentLine = str;
+        } else {
+          if (currentLine && str && !currentLine.endsWith(' ') && !str.startsWith(' ')) {
+            currentLine += ' ';
+          }
+          currentLine += str;
+        }
+        if (item.hasEOL) {
+          if (currentLine.trim()) lines.push(currentLine.trim());
+          currentLine = '';
+          lastY = null;
+        } else if (y !== null) {
+          lastY = y;
+        }
+      });
+      if (currentLine.trim()) lines.push(currentLine.trim());
+      if (lines.length > 0) pagesText.push(lines.join('\n'));
+    }
+    return pagesText.join('\n\n').trim();
+  }
+
+  _decodeTextBufferSmart(arrayBuffer) {
+    const u8 = new Uint8Array(arrayBuffer || 0);
+    if (u8.length === 0) return '';
+
+    // 1. BOM detection
+    if (u8.length >= 3 && u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) {
+      return new TextDecoder('utf-8').decode(u8.subarray(3));
+    }
+    if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) {
+      return new TextDecoder('utf-16le').decode(u8.subarray(2));
+    }
+    if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) {
+      return new TextDecoder('utf-16be').decode(u8.subarray(2));
+    }
+
+    // 2. UTF-16 without BOM heuristic
+    const sampleLen = Math.min(u8.length, 400);
+    let evenNulls = 0, oddNulls = 0;
+    for (let i = 0; i < sampleLen; i++) {
+      if (u8[i] === 0) {
+        if (i % 2 === 0) evenNulls++;
+        else oddNulls++;
+      }
+    }
+    if (oddNulls > sampleLen * 0.2 && evenNulls < sampleLen * 0.05) {
+      return new TextDecoder('utf-16le').decode(u8);
+    }
+    if (evenNulls > sampleLen * 0.2 && oddNulls < sampleLen * 0.05) {
+      return new TextDecoder('utf-16be').decode(u8);
+    }
+
+    // 3. Reject binary control payloads (never decode binary file as mojibake/ text)
+    let ctrlCount = 0;
+    for (let i = 0; i < sampleLen; i++) {
+      const b = u8[i];
+      if (b === 0 || (b < 32 && b !== 9 && b !== 10 && b !== 13)) ctrlCount++;
+    }
+    if (ctrlCount > Math.max(4, sampleLen * 0.04)) {
+      throw new Error('Tệp chứa dữ liệu nhị phân không phải văn bản thuần. Vui lòng chọn tệp đúng định dạng (.docx, .xlsx, .pdf hoặc .txt UTF-8).');
+    }
+
+    // 4. UTF-8 strict first, then Windows-1258 / ISO-8859-1 fallback
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(u8);
+    } catch (e) {
+      for (const enc of ['windows-1258', 'iso-8859-1']) {
+        try {
+          return new TextDecoder(enc).decode(u8);
+        } catch (err) {}
+      }
+      return new TextDecoder('utf-8').decode(u8);
+    }
+  }
+
+  _arrayBufferToBase64(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  _xmlToDocxText(xmlStr) {
+    const decodeEnt = (s) => String(s || '')
+      .replace(/&#(\d+);/g, (_, d) => {
+        const c = parseInt(d, 10);
+        return Number.isFinite(c) ? String.fromCodePoint(c) : '';
+      })
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => {
+        const c = parseInt(h, 16);
+        return Number.isFinite(c) ? String.fromCodePoint(c) : '';
+      })
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+
+    const cleanedXml = String(xmlStr || '')
+      .replace(/<w:tab\b[^>]*\/?>/gi, '\t')
+      .replace(/<w:br\b[^>]*\/?>/gi, '\n')
+      .replace(/<w:cr\b[^>]*\/?>/gi, '\n')
+      .replace(/<\/w:p>/gi, '\n')
+      .replace(/<\/w:tr>/gi, '\n')
+      .replace(/<\/w:tc>/gi, '   ')
+      .replace(/<[^>]+>/g, '');
+
+    return decodeEnt(cleanedXml)
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map(l => l.replace(/[ \t]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  async _extractDocxTextWithFallbacks(arrayBuffer, fileName = 'file.docx') {
+    // 1. Mammoth (browser CDN)
+    if (typeof window.mammoth !== 'undefined' && typeof window.mammoth.extractRawText === 'function') {
+      try {
+        const res = await window.mammoth.extractRawText({ arrayBuffer });
+        if (res && String(res.value || '').trim().length > 0) {
+          return res.value;
+        }
+      } catch (e) {}
+    }
+
+    // 2. JSZip direct word/document.xml extraction
+    if (typeof window.JSZip !== 'undefined') {
+      try {
+        const zip = await window.JSZip.loadAsync(arrayBuffer);
+        const docFile = zip.file('word/document.xml') || zip.file(/word\/document\.xml/i)[0];
+        if (docFile) {
+          const xmlStr = await docFile.async('text');
+          const txt = this._xmlToDocxText(xmlStr);
+          if (txt.trim().length > 0) return txt;
+        }
+      } catch (e) {}
+    }
+
+    // 3. Offline local Node server extractor (built-in zlib, works 100% without CDN/internet)
+    if (typeof fetch !== 'undefined') {
+      const resp = await fetch('/api/extract-exam-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName, dataBase64: this._arrayBufferToBase64(arrayBuffer) })
+      });
+      const json = await resp.json().catch(() => null);
+      if (resp.ok && json && json.success && json.text) {
+        return json.text;
+      }
+      if (json && json.error) {
+        throw new Error(json.error);
+      }
+    }
+
+    throw new Error('Không thể giải mã tệp Word (.docx). Vui lòng kiểm tra lại tệp không bị đặt mật khẩu hoặc thử lưu lại dạng .docx/.txt UTF-8.');
+  }
+
+  async extractQuestionsFromUploadedFile(file, defaultGrade = 6, defaultSubjectId = 'toan') {
+    if (!file) throw new Error('Chưa chọn tệp nào.');
+    const fileName = String(file.name || 'file');
+    const ext = (fileName.split('.').pop() || '').toLowerCase();
+    const arrayBuffer = await file.arrayBuffer();
+    const u8 = new Uint8Array(arrayBuffer);
+
+    const isZipMagic = u8.length >= 4 && u8[0] === 0x50 && u8[1] === 0x4B && u8[2] === 0x03 && u8[3] === 0x04;
+    const isOle2Magic = u8.length >= 4 && u8[0] === 0xD0 && u8[1] === 0xCF && u8[2] === 0x11 && u8[3] === 0xE0;
+    const isPdfMagic = u8.length >= 4 && u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46; // %PDF
+
+    // 1. Excel (.xlsx / .xls)
+    if ((ext === 'xlsx' || ext === 'xls' || (isOle2Magic && ext === 'xls')) && typeof XLSX !== 'undefined') {
+      const wb = XLSX.read(u8, { type: 'array' });
+      const sheetName = wb.SheetNames[0];
+      const ws = wb.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(ws);
+      return {
+        format: 'excel',
+        rawText: '',
+        questions: this.parseQuestionsFromExcel(rows, defaultGrade, defaultSubjectId)
+      };
+    }
+
+    // 2. Old Word 97-2003 binary .doc (OLE2 Compound File)
+    if (isOle2Magic || ext === 'doc') {
+      throw new Error('Tệp Word định dạng cũ (.doc nhị phân) sẽ gây lỗi font nếu đọc trực tiếp. Thầy/Cô hãy mở tệp trong Word → chọn "Lưu dưới dạng" (Save As) → chọn ".docx" (Word Document) hoặc ".txt" (UTF-8) rồi tải lên lại nhé!');
+    }
+
+    // 3. OOXML ZIP (.docx — or disguised .xlsx)
+    if (isZipMagic || ext === 'docx') {
+      if (!isZipMagic) {
+        // File might actually be RTF / XML / HTML saved with .docx extension! Check header:
+        const headAscii = new TextDecoder('ascii').decode(u8.subarray(0, Math.min(32, u8.length))).trimStart();
+        if (headAscii.startsWith('{\\rtf')) {
+          throw new Error('Tệp này thực chất có định dạng RTF (Rich Text Format) đổi tên thành .docx. Vui lòng mở bằng Word và Lưu dưới dạng .docx chuẩn rồi tải lên lại!');
+        }
+        const rawFallback = this._decodeTextBufferSmart(arrayBuffer);
+        return {
+          format: 'text',
+          rawText: rawFallback,
+          questions: this.parseQuestionsFromText(rawFallback, defaultGrade, defaultSubjectId)
+        };
+      }
+
+      try {
+        const rawText = await this._extractDocxTextWithFallbacks(arrayBuffer, fileName);
+        return {
+          format: 'docx',
+          rawText,
+          questions: this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId)
+        };
+      } catch (docxErr) {
+        // Fallback if zip actually contained an Excel workbook
+        if (typeof XLSX !== 'undefined') {
+          try {
+            const wb = XLSX.read(u8, { type: 'array' });
+            if (wb && wb.SheetNames && wb.SheetNames.length > 0 && String(docxErr.message || '').includes('Excel')) {
+              const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+              return {
+                format: 'excel',
+                rawText: '',
+                questions: this.parseQuestionsFromExcel(rows, defaultGrade, defaultSubjectId)
+              };
+            }
+          } catch (e) {}
+        }
+        throw docxErr;
+      }
+    }
+
+    // 4. PDF (%PDF)
+    if (isPdfMagic || ext === 'pdf') {
+      const rawText = await this.extractRawLinesFromPdf(arrayBuffer);
+      if (!rawText || !rawText.trim()) {
+        throw new Error('Tệp PDF này chỉ chứa hình ảnh scan (không có văn bản chữ). Vui lòng dùng tệp Word (.docx) hoặc tệp PDF có lớp văn bản gốc.');
+      }
+      return {
+        format: 'pdf',
+        rawText,
+        questions: this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId)
+      };
+    }
+
+    // 5. JSON array/object
+    if (ext === 'json') {
+      const rawJsonText = this._decodeTextBufferSmart(arrayBuffer);
+      const parsedJson = JSON.parse(rawJsonText);
+      const arr = Array.isArray(parsedJson) ? parsedJson : (Array.isArray(parsedJson.questions) ? parsedJson.questions : []);
+      const normalized = arr.map((q, idx) => ({
+        id: q.id || ('q_json_' + Date.now() + '_' + idx),
+        subjectId: q.subjectId || defaultSubjectId,
+        grade: q.grade || defaultGrade,
+        type: q.type || (q.options ? 'trac_nghiem' : 'tu_luan'),
+        difficulty: q.difficulty || 'thong_hieu',
+        questionText: q.questionText || q.question || '',
+        options: Array.isArray(q.options) ? q.options : undefined,
+        correctAnswer: q.correctAnswer !== undefined ? q.correctAnswer : 0,
+        items: q.items,
+        explanation: q.explanation || '',
+        score: q.score || 0.25,
+        checked: true
+      }));
+      return { format: 'json', rawText: rawJsonText, questions: normalized };
+    }
+
+    // 6. Plain Text (.txt / .csv) with smart UTF-8 / UTF-16 / Windows-1258 decoding
+    const rawText = this._decodeTextBufferSmart(arrayBuffer);
+    return {
+      format: 'text',
+      rawText,
+      questions: this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId)
+    };
+  }
+
   toggleShareLecture(fileId) {
     if (typeof db !== 'undefined' && db.toggleShareFile) {
       const isShared = db.toggleShareFile(fileId);
@@ -5117,11 +5429,21 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
   parseQuestionsFromText(rawText, defaultGrade = 6, defaultSubjectId = 'toan') {
     if (!rawText || !rawText.trim()) return [];
-    const text = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const text = String(rawText)
+      .replace(/^\uFEFF/, '')
+      .replace(/[\u200B-\u200D]/g, '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
 
-    // Tách theo Câu 1:, Bài 1:, [Câu 1]
-    const pattern = /(?:^|\n)(?=(?:Câu|Bài)\s+\d+[:.]?|\[Câu\s+\d+\])/i;
-    let rawBlocks = text.split(pattern).map(b => b.trim()).filter(b => b.length > 5);
+    // Tách theo Câu 1:, Câu 1., Câu 1), Bài 1:, [Câu 1]
+    const pattern = /(?:^|\n)\s*(?=(?:Câu|Bài|Question)\s+\d+\s*[:.)]?|\[(?:Câu|Bài)\s+\d+\])/i;
+    let rawBlocks = text.split(pattern).map(b => b.trim()).filter(b => b.length > 4);
+
+    // Loại bỏ phần tiêu đề chung ở đầu đề thi (VD: TRƯỜNG THCS..., ĐỀ KIỂM TRA...) nếu có nhiều block Câu hỏi theo sau
+    if (rawBlocks.length > 1 && !/^(?:Câu|Bài|Question|\[Câu|\[Bài)/i.test(rawBlocks[0])) {
+      rawBlocks = rawBlocks.slice(1);
+    }
 
     if (rawBlocks.length <= 1 && text.length > 80) {
       const doubleNewlineBlocks = text.split(/\n\s*\n/).map(b => b.trim()).filter(b => b.length > 5);
@@ -5132,7 +5454,20 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
     const parsedList = [];
 
-    rawBlocks.forEach((block, idx) => {
+    rawBlocks.forEach((origBlock, idx) => {
+      // Tách các đáp án A. ... B. ... C. ... D. ... nếu cùng nằm trên 1 dòng ngang
+      const block = origBlock.replace(/(?:^|\n)([^\n]*)/g, (full, line) => {
+        if (!line) return full;
+        const prefix = full.startsWith('\n') ? '\n' : '';
+        if (/([*]?[A-D]\s*[.:)]\s+)/.test(line) && /(?:\s+|\t)[*]?[B-D]\s*[.:)]\s+/.test(line)) {
+          const splitLine = line
+            .replace(/([?:])\s+([*]?A\s*[.:)]\s+)/g, '$1\n$2')
+            .replace(/\s+([*]?[B-D]\s*[.:)]\s+)/g, '\n$1');
+          return prefix + splitLine;
+        }
+        return full;
+      });
+
       // 1. Nhận diện Khối lớp: (Khối 6), (Lớp 7), [Khối 8]
       let grade = defaultGrade;
       const gradeMatch = block.match(/(?:Khối|Lớp)\s*([6-9])/i);
@@ -5147,7 +5482,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       // 3. Tách Lời giải / Hướng dẫn giải nếu có
       let explanation = '';
-      const expMatch = block.match(/(?:Lời\s*giải|Hướng\s*dẫn\s*giải|Giải\s*thích|HDG)[:\s]*([\s\S]*?)$/i);
+      const expMatch = block.match(/(?:^|\n)\s*(?:Lời\s*giải|Hướng\s*dẫn\s*giải|Giải\s*thích|HDG)\s*[:\-]?\s*([\s\S]*?)$/i);
       let mainContent = block;
       if (expMatch) {
         explanation = expMatch[1].trim();
@@ -5156,7 +5491,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       // 4. Tách dòng Đáp án: ... nếu có
       let explicitAns = null;
-      const ansLineMatch = mainContent.match(/(?:Đáp\s*án|Đ\/A)[:\s]*([^\n]+)/i);
+      const ansLineMatch = mainContent.match(/(?:^|\n)\s*(?:Đáp\s*án(?:\s*đúng)?|Đ\/A)\s*[:\-]?\s*([^\n]+)/i);
       if (ansLineMatch) {
         explicitAns = ansLineMatch[1].trim();
         mainContent = mainContent.substring(0, ansLineMatch.index).trim();
@@ -5164,8 +5499,9 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       const cleanQText = (str) => {
         return (str || '')
+          .replace(/^(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*/i, '')
+          .replace(/^\[(?:Câu|Bài)\s*\d+\]\s*/i, '')
           .replace(/^[.:\s]+/, '')
-          .replace(/^(?:Câu|Bài)\s*\d+[:.]?\s*/i, '')
           .replace(/\((?:Khối|Lớp)\s*[6-9][^)]*\)/gi, '')
           .replace(/\[(?:Khối|Lớp)\s*[6-9][^\]]*\]/gi, '')
           .trim();
@@ -5176,7 +5512,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       const hasDSFormat = dsMatches.length >= 2 && dsMatches.some(m => /\((?:Đ|S|Đúng|Sai)\)/i.test(m[0]));
 
       if (hasDSFormat) {
-        const qTextMatch = mainContent.match(/^(?:(?:Câu|Bài)\s*\d+[:.]?\s*)?([\s\S]*?)(?=\n\s*[a-d]\))/i);
+        const qTextMatch = mainContent.match(/^(?:(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[a-d]\))/i);
         const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
         const items = dsMatches.slice(0, 4).map(m => {
           let itText = m[2].trim();
@@ -5197,6 +5533,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           grade,
           type: 'dung_sai',
           difficulty,
+          score: 1.0,
           questionText: cleanQText(questionText),
           items,
           explanation,
@@ -5208,7 +5545,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       // 6. Kiểm tra dạng Trắc nghiệm nhiều lựa chọn (A., B., C., D. hoặc *A., *B.)
       const optMatches = [...mainContent.matchAll(/(?:^|\n)\s*([*]?)\s*([A-D])\s*[.:)]\s*([^\n]+)/g)];
       if (optMatches.length >= 2) {
-        const qTextMatch = mainContent.match(/^(?:(?:Câu|Bài)\s*\d+[:.]?\s*)?([\s\S]*?)(?=\n\s*[*]?\s*[A-D]\s*[.:)])/i);
+        const qTextMatch = mainContent.match(/^(?:(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[*]?\s*[A-D]\s*[.:)])/i);
         const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
 
         const options = [];
@@ -5238,6 +5575,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           grade,
           type: 'trac_nghiem',
           difficulty,
+          score: 0.25,
           questionText: cleanQText(questionText),
           options: options.slice(0, 4),
           correctAnswer,
@@ -5250,7 +5588,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       // 7. Kiểm tra dạng Trả lời ngắn hoặc Tự luận
       const lines = mainContent.split('\n').map(l => l.trim()).filter(l => l);
       let questionText = lines[0] || '';
-      questionText = questionText.replace(/^(?:Câu|Bài)\s*\d+[:.]?\s*/i, '').trim();
+      questionText = questionText.replace(/^(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*/i, '').trim();
       if (lines.length > 1 && !explicitAns) {
         questionText += '\n' + lines.slice(1).join('\n');
       }
@@ -5262,8 +5600,10 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           grade,
           type: 'tra_loi_ngan',
           difficulty,
+          score: 0.5,
           questionText: cleanQText(questionText),
           correctAnswer: explicitAns,
+          correctAnswerText: explicitAns,
           explanation,
           checked: true
         });
@@ -5274,6 +5614,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           grade,
           type: 'tu_luan',
           difficulty,
+          score: 1.0,
           questionText: cleanQText(questionText),
           explanation: explanation || 'Hướng dẫn chấm bài tự luận',
           checked: true
@@ -5499,10 +5840,10 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
         <!-- Drag & Drop Upload Zone -->
         <div id="import-drop-area" style="border:2px dashed #0284c7; background:#f0f9ff; border-radius:14px; padding:1.25rem 1.5rem; text-align:center; cursor:pointer; transition:all 0.2s; margin-bottom:1rem; position:relative;">
-          <input type="file" id="import-file-input" accept=".docx,.xlsx,.xls,.txt" style="display:none;" />
+          <input type="file" id="import-file-input" accept=".docx,.xlsx,.xls,.pdf,.txt,.json" style="display:none;" />
           <div style="font-size:2.5rem; margin-bottom:0.35rem;">📂</div>
           <div style="font-size:0.95rem; font-weight:700; color:#0369a1; margin-bottom:0.25rem;">
-            Kéo thả file Word (.docx), Excel (.xlsx/.xls), hoặc Text (.txt) vào đây
+            Kéo thả file Word (.docx), PDF (.pdf), Excel (.xlsx/.xls), hoặc Text (.txt) vào đây
           </div>
           <div style="font-size:0.82rem; color:#64748b;">
             hoặc <span style="color:#0284c7; text-decoration:underline; font-weight:700;">bấm vào đây để chọn file từ máy tính</span>
@@ -5738,7 +6079,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     };
 
     // File processing handler
-    const processFile = (file) => {
+    const processFile = async (file) => {
       if (!file) return;
       const fileName = file.name || '';
       const ext = fileName.split('.').pop().toLowerCase();
@@ -5755,66 +6096,30 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         <div style="text-align:center; padding:3rem 1rem;">
           <div style="font-size:2.5rem; animation:spin 1s infinite linear; display:inline-block; margin-bottom:0.6rem;">🔄</div>
           <div style="font-weight:700; color:#0284c7; font-size:1.05rem;">Đang đọc và phân tích cấu trúc file: ${fileName}...</div>
-          <div style="font-size:0.83rem; color:#64748b; margin-top:0.35rem;">Tự động nhận dạng 4 dạng câu hỏi, khối lớp, độ khó và đáp án chuẩn GDPT 2018...</div>
+          <div style="font-size:0.83rem; color:#64748b; margin-top:0.35rem;">Tự động nhận dạng 4 dạng câu hỏi, mã hóa tiếng Việt chuẩn Unicode và đáp án...</div>
         </div>
       `;
 
-      if (ext === 'xlsx' || ext === 'xls') {
-        if (typeof XLSX === 'undefined') {
-          alert('⚠️ Thư viện XLSX chưa sẵn sàng. Vui lòng kiểm tra kết nối mạng hoặc thử lại!');
-          return;
+      if (!['xlsx', 'xls', 'docx', 'doc', 'pdf', 'txt', 'json', 'csv'].includes(ext)) {
+        alert('⚠️ Định dạng file không được hỗ trợ! Vui lòng chọn file .docx, .pdf, .xlsx, .xls, hoặc .txt');
+        parsedQuestions = [];
+        updatePreviewUI();
+        return;
+      }
+
+      try {
+        const result = await this.extractQuestionsFromUploadedFile(file, targetGrade, targetSub);
+        parsedQuestions = Array.isArray(result.questions) ? result.questions : [];
+        updatePreviewUI();
+        if (parsedQuestions.length > 0) {
+          this.showToast(`✅ Đã phân tích được ${parsedQuestions.length} câu hỏi từ tệp ${fileName}!`);
+        } else {
+          this.showToast('⚠️ Không tách được câu hỏi nào từ tệp. Thầy/Cô kiểm tra định dạng Câu 1:, A., B., C., D. trong file nhé!', 'warning');
         }
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          try {
-            const data = new Uint8Array(e.target.result);
-            const wb = XLSX.read(data, { type: 'array' });
-            const sheetName = wb.SheetNames[0];
-            const ws = wb.Sheets[sheetName];
-            const rows = XLSX.utils.sheet_to_json(ws);
-            parsedQuestions = this.parseQuestionsFromExcel(rows, targetGrade, targetSub);
-            updatePreviewUI();
-            this.showToast(`✅ Đã phân tích được ${parsedQuestions.length} câu hỏi từ file Excel!`);
-          } catch (err) {
-            console.error('Excel parse error:', err);
-            alert('⚠️ Lỗi khi đọc file Excel: ' + err.message);
-            updatePreviewUI();
-          }
-        };
-        reader.readAsArrayBuffer(file);
-      } else if (ext === 'docx') {
-        if (typeof window.mammoth === 'undefined') {
-          alert('⚠️ Thư viện Mammoth đọc Word (.docx) chưa sẵn sàng. Vui lòng thử lại sau vài giây!');
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const arrayBuffer = e.target.result;
-          window.mammoth.extractRawText({ arrayBuffer: arrayBuffer })
-            .then(res => {
-              const rawText = res.value || '';
-              parsedQuestions = this.parseQuestionsFromText(rawText, targetGrade, targetSub);
-              updatePreviewUI();
-              this.showToast(`✅ Đã phân tích được ${parsedQuestions.length} câu hỏi từ file Word!`);
-            })
-            .catch(err => {
-              console.error('Mammoth docx parse error:', err);
-              alert('⚠️ Lỗi khi đọc file Word: ' + err.message);
-              updatePreviewUI();
-            });
-        };
-        reader.readAsArrayBuffer(file);
-      } else if (ext === 'txt') {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const rawText = e.target.result || '';
-          parsedQuestions = this.parseQuestionsFromText(rawText, targetGrade, targetSub);
-          updatePreviewUI();
-          this.showToast(`✅ Đã phân tích được ${parsedQuestions.length} câu hỏi từ file Text!`);
-        };
-        reader.readAsText(file, 'UTF-8');
-      } else {
-        alert('⚠️ Định dạng file không được hỗ trợ! Vui lòng chọn file .docx, .xlsx, .xls, hoặc .txt');
+      } catch (err) {
+        console.error('Import file parse error:', err);
+        parsedQuestions = [];
+        alert('⚠️ Không thể đọc tệp ' + fileName + ':\n' + (err.message || err));
         updatePreviewUI();
       }
     };
@@ -21401,7 +21706,7 @@ render_ai_geometry(dom) {
         
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1.25rem; border-bottom:2px solid #e2e8f0; padding-bottom:0.75rem;">
           <h3 style="margin:0; color:#0284c7; ; font-weight: 400; font-size:1.25rem; font-family:var(--font-title); display:flex; align-items:center; gap:0.5rem;">
-            <span>📁</span> Rút Ngẫu Nhiên Từ Tệp Tải Lên (.docx, .pdf, .txt)
+            <span>📁</span> Rút Ngẫu Nhiên Từ Tệp Tải Lên (.docx, .pdf, .xlsx, .txt)
           </h3>
           <button id="close-rand-file-modal" style="background:none; border:none; font-size:1.6rem; cursor:pointer; color:#475569; font-weight:400; font-size:0.88rem;">&times;</button>
         </div>
@@ -21410,12 +21715,12 @@ render_ai_geometry(dom) {
           
           <!-- Upload Box -->
           <div style="border:2px dashed #3b82f6; background:#eff6ff; padding:1.25rem; border-radius:14px; text-align:center;">
-            <input type="file" id="file-input-questions" accept=".docx,.pdf,.txt,.json" style="display:none;">
+            <input type="file" id="file-input-questions" accept=".docx,.pdf,.xlsx,.xls,.txt,.json" style="display:none;">
             <button type="button" id="btn-trigger-file" class="btn" style="background:#2563eb; color:#fff; ; font-weight: 400; padding:0.6rem 1.2rem; border-radius:10px; border:none; cursor:pointer; font-size:0.9rem;">
-              📄 Chọn Tệp Đề Từ Máy Tính (.docx, .pdf, .txt)
+              📄 Chọn Tệp Đề Từ Máy Tính (.docx, .pdf, .xlsx, .txt)
             </button>
             <div id="file-status-info" style="margin-top:0.5rem; font-size:0.85rem; color:#475569; font-weight: 400;">
-              Chưa chọn tệp nào
+              Chưa chọn tệp nào (Khuyên dùng: Word .docx, Excel .xlsx hoặc .txt UTF-8)
             </div>
           </div>
 
@@ -21482,7 +21787,7 @@ render_ai_geometry(dom) {
                 <option value="1">1 lần duy nhất</option>
                 <option value="2">2 lần làm bài</option>
                 <option value="3">3 lần làm bài</option>
-                <option value="99" selected>Không giới hạn số lần</option>
+                <option value="0" selected>Không giới hạn số lần</option>
               </select>
             </div>
 
@@ -21551,7 +21856,7 @@ render_ai_geometry(dom) {
           <div style="display:flex; justify-content:flex-end; gap:0.75rem; margin-top:0.5rem;">
             <button type="button" id="btn-cancel-rand-file" class="btn btn-secondary" style="font-weight: 400;">Hủy</button>
             <button type="submit" class="btn btn-primary" style="; font-weight: 400; background:linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color:#fff; border:none; padding:0.65rem 1.35rem; border-radius:10px; box-shadow:0 4px 12px rgba(2,132,199,0.35);">
-              📋 RÚT CÂU HỎI TỪ TỆP & TẠO ĐỀ NHÁP
+              ${submitBtnLabel}
             </button>
           </div>
 
@@ -21566,47 +21871,60 @@ render_ai_geometry(dom) {
     const fileInp = modal.querySelector('#file-input-questions');
     const triggerBtn = modal.querySelector('#btn-trigger-file');
     const statusDiv = modal.querySelector('#file-status-info');
+    let lastFileError = '';
 
     triggerBtn.onclick = () => fileInp.click();
 
-    fileInp.onchange = (e) => {
+    fileInp.onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
 
-      statusDiv.innerHTML = `⏳ Đang đọc tệp "${file.name}"...`;
+      lastFileError = '';
+      parsedQuestionsFromFile = [];
+      statusDiv.innerHTML = `<span style="color:#0284c7;font-weight:600;">⏳ Đang giải mã và tách câu hỏi chuẩn Unicode từ tệp "${file.name}"...</span>`;
 
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        const textContent = evt.target.result || '';
-        const lines = textContent.split('\n').filter(l => l.trim());
-        let dummyQuestions = [];
+      try {
+        const targetGradeNum = parseInt(modal.querySelector('#rand-file-grade')?.value || '6', 10) || 6;
+        const result = await this.extractQuestionsFromUploadedFile(file, targetGradeNum, subjectId);
+        const extracted = Array.isArray(result.questions) ? result.questions : [];
+        parsedQuestionsFromFile = extracted;
 
-        lines.forEach((line, idx) => {
-          if (line.match(/câu\s*\d+/i) || line.match(/question\s*\d+/i) || idx % 4 === 0) {
-            dummyQuestions.push({
-              id: 'q_file_' + Date.now() + '_' + idx,
-              subjectId,
-              type: 'trac_nghiem',
-              difficulty: 'thong_hieu',
-              questionText: line,
-              options: ['Đáp án A', 'Đáp án B', 'Đáp án C', 'Đáp án D'],
-              correctAnswer: 0
-            });
-          }
-        });
-
-        if (dummyQuestions.length === 0) {
-          dummyQuestions = [
-            { id: 'q_f1', subjectId, type: 'trac_nghiem', difficulty: 'nhan_biet', questionText: 'Câu 1 (Tệp ' + file.name + '): Khái niệm cơ bản trong bài học là gì?', options: ['Phương án A', 'Phương án B', 'Phương án C', 'Phương án D'], correctAnswer: 0 },
-            { id: 'q_f2', subjectId, type: 'trac_nghiem', difficulty: 'thong_hieu', questionText: 'Câu 2 (Tệp ' + file.name + '): Kết quả của bài toán là gì?', options: ['Phương án 1', 'Phương án 2', 'Phương án 3', 'Phương án 4'], correctAnswer: 1 }
-          ];
+        if (extracted.length === 0) {
+          lastFileError = 'Không nhận diện được câu hỏi nào (hãy kiểm tra định dạng Câu 1:, A., B., C., D. trong tệp).';
+          statusDiv.innerHTML = `<div style="color:#dc2626;font-weight:600;text-align:left;background:#fef2f2;border:1px solid #fecaca;padding:0.65rem 0.8rem;border-radius:10px;">
+            ⚠️ ${lastFileError}
+          </div>`;
+          return;
         }
 
-        parsedQuestionsFromFile = dummyQuestions;
-        statusDiv.innerHTML = `✅ Đã trích xuất thành công <strong>${parsedQuestionsFromFile.length} câu hỏi</strong> từ tệp "${file.name}"!`;
-      };
+        const cTN = extracted.filter(q => (q.type || 'trac_nghiem') === 'trac_nghiem').length;
+        const cDS = extracted.filter(q => q.type === 'dung_sai').length;
+        const cTLN = extracted.filter(q => q.type === 'tra_loi_ngan').length;
+        const cTL = extracted.filter(q => q.type === 'tu_luan').length;
+        const parts = [
+          cTN ? `${cTN} TNKQ` : '',
+          cDS ? `${cDS} Đúng/Sai` : '',
+          cTLN ? `${cTLN} TL ngắn` : '',
+          cTL ? `${cTL} Tự luận` : ''
+        ].filter(Boolean).join(' • ');
+        const q1Sample = String(extracted[0].questionText || '').replace(/</g, '&lt;').slice(0, 110);
 
-      reader.readAsText(file);
+        statusDiv.innerHTML = `
+          <div style="text-align:left;background:#f0fdf4;border:1px solid #86efac;padding:0.65rem 0.85rem;border-radius:10px;color:#166534;">
+            <div>✅ Đã đọc chuẩn Unicode <strong>${extracted.length} câu hỏi</strong> từ "<strong>${file.name}</strong>" ${parts ? `(${parts})` : ''}</div>
+            <div style="font-size:0.78rem;color:#334155;margin-top:0.35rem;background:#fff;padding:0.35rem 0.55rem;border-radius:6px;border:1px solid #dcfce7;">
+              👀 <em>Xem trước Câu 1:</em> ${q1Sample}${q1Sample.length >= 110 ? '...' : ''}
+            </div>
+          </div>`;
+        this.showToast(`✅ Đã đọc thành công ${extracted.length} câu hỏi từ "${file.name}"!`);
+      } catch (err) {
+        parsedQuestionsFromFile = [];
+        lastFileError = err.message || 'Không thể đọc tệp đã chọn.';
+        statusDiv.innerHTML = `<div style="color:#b91c1c;font-weight:600;text-align:left;background:#fef2f2;border:1px solid #fca5a5;padding:0.7rem 0.85rem;border-radius:10px;line-height:1.45;">
+          ❌ <strong>Lỗi đọc tệp "${file.name}":</strong> ${lastFileError}
+        </div>`;
+        this.showToast('⚠️ ' + lastFileError, 'warning');
+      }
     };
 
     modal.querySelector('#form-rand-file').onsubmit = (e) => {
@@ -21615,8 +21933,10 @@ render_ai_geometry(dom) {
       const grade = modal.querySelector('#rand-file-grade').value;
       const classId = modal.querySelector('#rand-file-class').value;
       const count = parseInt(modal.querySelector('#rand-file-q-count').value, 10) || 5;
-      const timeLimit = parseInt(modal.querySelector('#rand-file-time-limit').value, 10) || 0;
-      const maxAttempts = parseInt(modal.querySelector('#rand-file-max-attempts').value, 10) || 99;
+      const _rawTimeLimit = parseInt(modal.querySelector('#rand-file-time-limit').value, 10);
+      const timeLimit = isNaN(_rawTimeLimit) ? 0 : _rawTimeLimit;
+      const _rawMaxAtt = parseInt(modal.querySelector('#rand-file-max-attempts').value, 10);
+      const maxAttempts = isNaN(_rawMaxAtt) ? 0 : _rawMaxAtt;
       const mode = modal.querySelector('#rand-file-mode').value;
       const enableAI = modal.querySelector('#rand-file-enable-ai').checked;
       const enableNLS = modal.querySelector('#rand-file-enable-nls').checked;
@@ -21626,13 +21946,19 @@ render_ai_geometry(dom) {
       const openTime  = modal.querySelector('#rand-file-open-time')?.value  || null;
       const closeTime = modal.querySelector('#rand-file-close-time')?.value || null;
 
-      let selectedQuestions = parsedQuestionsFromFile;
+      if (!parsedQuestionsFromFile || parsedQuestionsFromFile.length === 0) {
+        this.showToast(lastFileError ? ('⚠️ ' + lastFileError) : '⚠️ Vui lòng chọn một tệp đề (.docx, .pdf, .xlsx hoặc .txt UTF-8) hợp lệ trước khi tạo đề!', 'warning');
+        return;
+      }
+
+      const checkedTypes = [...modal.querySelectorAll('.file-qtype-chk:checked')].map(c => c.value);
+      let selectedQuestions = checkedTypes.length > 0
+        ? parsedQuestionsFromFile.filter(q => checkedTypes.includes(q.type || 'trac_nghiem'))
+        : parsedQuestionsFromFile;
 
       if (selectedQuestions.length === 0) {
-        selectedQuestions = [
-          { id: 'q_file_1', subjectId, type: 'trac_nghiem', difficulty: 'nhan_biet', questionText: 'Câu 1 (Trích xuất từ tệp): Chọn câu trả lời đúng nhất?', options: ['Phương án 1', 'Phương án 2', 'Phương án 3', 'Phương án 4'], correctAnswer: 0 },
-          { id: 'q_file_2', subjectId, type: 'trac_nghiem', difficulty: 'thong_hieu', questionText: 'Câu 2 (Trích xuất từ tệp): Kết quả của phép tính / bài toán là?', options: ['Kết quả A', 'Kết quả B', 'Kết quả C', 'Kết quả D'], correctAnswer: 1 }
-        ];
+        this.showToast('⚠️ Tệp không có câu nào khớp các Dạng câu hỏi đang tích chọn! Hãy tích thêm dạng câu tương ứng.', 'warning');
+        return;
       }
 
       const shuffled = [...selectedQuestions].sort(() => 0.5 - Math.random());
@@ -21699,7 +22025,7 @@ render_ai_geometry(dom) {
 
         if (isExamContext) {
           this.currentExamSubject = subjectId;
-          this.currentExamTab = currentExamCat;
+          this.currentExamTab = fileExamCat;
           this.currentExamSubTab = isQuizizzMode ? 'quizizz' : 'regular';
         }
 

@@ -297,6 +297,157 @@ function sanitizeFilename(str) {
 }
 
 // =========================================================================
+// 📄 PURE NODE DOCX / TEXT SMART EXTRACTOR (KHÔNG CẦN THƯ VIỆN NGOÀI / OFFLINE 100%)
+// =========================================================================
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&#(\d+);/g, (_, d) => {
+      const code = parseInt(d, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => {
+      const code = parseInt(h, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function readZipEntryNamesAndTarget(zipBuf, wantedLowerName) {
+  if (!Buffer.isBuffer(zipBuf) || zipBuf.length < 22) return null;
+  // Find End of Central Directory (0x06054b50)
+  const searchStart = Math.max(0, zipBuf.length - 65560);
+  let eocdOffset = -1;
+  for (let i = zipBuf.length - 22; i >= searchStart; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  const names = [];
+  let targetData = null;
+
+  if (eocdOffset !== -1) {
+    const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+    const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+    let ptr = cdOffset;
+    for (let i = 0; i < totalEntries && ptr + 46 <= zipBuf.length; i++) {
+      if (zipBuf.readUInt32LE(ptr) !== 0x02014b50) break;
+      const method = zipBuf.readUInt16LE(ptr + 10);
+      const compSize = zipBuf.readUInt32LE(ptr + 20);
+      const nameLen = zipBuf.readUInt16LE(ptr + 28);
+      const extraLen = zipBuf.readUInt16LE(ptr + 30);
+      const commentLen = zipBuf.readUInt16LE(ptr + 32);
+      const localHeaderOffset = zipBuf.readUInt32LE(ptr + 42);
+      const entryName = zipBuf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
+      names.push(entryName);
+
+      if (entryName.toLowerCase() === wantedLowerName && localHeaderOffset + 30 <= zipBuf.length && zipBuf.readUInt32LE(localHeaderOffset) === 0x04034b50) {
+        const lhNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+        const lhExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
+        const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+        const compressedSlice = zipBuf.subarray(dataStart, dataStart + compSize);
+        if (method === 0) targetData = compressedSlice;
+        else if (method === 8) targetData = zlib.inflateRawSync(compressedSlice);
+      }
+      ptr += 46 + nameLen + extraLen + commentLen;
+    }
+  }
+  return { names, targetData };
+}
+
+function extractTextFromDocxBuffer(buf) {
+  const zipRes = readZipEntryNamesAndTarget(buf, 'word/document.xml');
+  if (!zipRes) return { ok: false, errorCode: 'INVALID_ZIP', error: 'Không giải mã được cấu trúc ZIP của tệp Word (.docx).' };
+  const hasExcel = zipRes.names.some(n => n.toLowerCase() === 'xl/workbook.xml');
+  if (!zipRes.targetData && hasExcel) {
+    return { ok: false, isExcelZip: true, errorCode: 'IS_XLSX', error: 'Tệp này là bảng tính Excel (.xlsx), không phải Word.' };
+  }
+  if (!zipRes.targetData) {
+    return { ok: false, errorCode: 'MISSING_DOC_XML', error: 'Tệp .docx không chứa nội dung văn bản word/document.xml.' };
+  }
+
+  let xml = zipRes.targetData.toString('utf8');
+  // Bảo toàn dấu xuống dòng giữa các đoạn văn, ô bảng, tab
+  xml = xml
+    .replace(/<w:tab\b[^>]*\/?>/gi, '\t')
+    .replace(/<w:br\b[^>]*\/?>/gi, '\n')
+    .replace(/<w:cr\b[^>]*\/?>/gi, '\n')
+    .replace(/<\/w:p>/gi, '\n')
+    .replace(/<\/w:tr>/gi, '\n')
+    .replace(/<\/w:tc>/gi, '   ')
+    .replace(/<[^>]+>/g, '');
+
+  const text = decodeXmlEntities(xml)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map(l => l.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { ok: true, text };
+}
+
+function decodeSmartTextBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return { ok: true, text: '', encoding: 'utf-8' };
+
+  // Check BOM
+  if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
+    return { ok: true, text: buf.subarray(3).toString('utf8'), encoding: 'utf-8-bom' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) {
+    return { ok: true, text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xFE && buf[1] === 0xFF) {
+    return { ok: true, text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be' };
+  }
+
+  // Heuristic UTF-16LE without BOM
+  const sampleLen = Math.min(buf.length, 400);
+  let evenNulls = 0, oddNulls = 0;
+  for (let i = 0; i < sampleLen; i++) {
+    if (buf[i] === 0) {
+      if (i % 2 === 0) evenNulls++;
+      else oddNulls++;
+    }
+  }
+  if (oddNulls > sampleLen * 0.2 && evenNulls < sampleLen * 0.05) {
+    return { ok: true, text: new TextDecoder('utf-16le').decode(buf), encoding: 'utf-16le-nobom' };
+  }
+  if (evenNulls > sampleLen * 0.2 && oddNulls < sampleLen * 0.05) {
+    return { ok: true, text: new TextDecoder('utf-16be').decode(buf), encoding: 'utf-16be-nobom' };
+  }
+
+  // Binary control byte check (prevents decoding binary garbage as text)
+  let ctrlCount = 0;
+  for (let i = 0; i < sampleLen; i++) {
+    const b = buf[i];
+    if (b === 0 || (b < 32 && b !== 9 && b !== 10 && b !== 13)) ctrlCount++;
+  }
+  if (ctrlCount > Math.max(4, sampleLen * 0.04)) {
+    return { ok: false, errorCode: 'BINARY_DATA', error: 'Tệp chứa dữ liệu nhị phân (không phải văn bản thuần).' };
+  }
+
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return { ok: true, text, encoding: 'utf-8' };
+  } catch (e) {
+    for (const enc of ['windows-1258', 'iso-8859-1']) {
+      try {
+        return { ok: true, text: new TextDecoder(enc).decode(buf), encoding: enc };
+      } catch (err) {}
+    }
+    return { ok: true, text: buf.toString('utf8'), encoding: 'utf-8-lossy' };
+  }
+}
+
+// =========================================================================
 // 🛡️ LIVE EXAM PROCTORING ROOM ENGINE (SSE + VOICE ALERT RELAY)
 // =========================================================================
 const proctorRooms = new Map();
@@ -1500,6 +1651,69 @@ const server = http.createServer(async (req, res) => {
       lastSeen: st ? (st.dualCamLastSeen || null) : null,
       hasSnapshot: !!(st && st.dualCamSnapshot)
     });
+    return;
+  }
+
+  // =========================================================================
+  // 📄 API 0: Trích xuất nội dung chữ chuẩn Unicode từ tệp đề (.docx / .txt)
+  // =========================================================================
+  if (reqPath === '/api/extract-exam-file' && req.method === 'POST') {
+    try {
+      const rawBody = await getRequestBody(req, 30 * 1024 * 1024);
+      let fileBuffer = rawBody;
+      let originalName = decodeURIComponent(req.headers['x-file-name'] || 'exam_file');
+      const contentType = req.headers['content-type'] || '';
+      if (contentType.includes('application/json')) {
+        const j = JSON.parse(rawBody.toString('utf8'));
+        originalName = j.fileName || j.name || originalName;
+        const b64 = String(j.dataBase64 || j.base64 || '');
+        const cleanB64 = b64.includes('base64,') ? b64.split('base64,')[1] : b64;
+        fileBuffer = Buffer.from(cleanB64, 'base64');
+      }
+      if (!fileBuffer || fileBuffer.length === 0) {
+        sendJson(res, 400, { success: false, errorCode: 'EMPTY_FILE', error: 'Tệp tải lên bị rỗng.' });
+        return;
+      }
+
+      const lower = String(originalName || '').toLowerCase();
+      // Magic bytes check
+      const isZip = fileBuffer.length >= 4 && fileBuffer[0] === 0x50 && fileBuffer[1] === 0x4B && fileBuffer[2] === 0x03 && fileBuffer[3] === 0x04;
+      const isOle2 = fileBuffer.length >= 4 && fileBuffer[0] === 0xD0 && fileBuffer[1] === 0xCF && fileBuffer[2] === 0x11 && fileBuffer[3] === 0xE0;
+      const isPdf = fileBuffer.length >= 4 && fileBuffer.subarray(0, 4).toString('ascii') === '%PDF';
+
+      if (isZip) {
+        const resDocx = extractTextFromDocxBuffer(fileBuffer);
+        if (resDocx.ok) {
+          sendJson(res, 200, { success: true, format: 'docx', text: resDocx.text });
+        } else {
+          sendJson(res, 400, { success: false, ...resDocx });
+        }
+        return;
+      }
+      if (isOle2) {
+        sendJson(res, 400, {
+          success: false,
+          errorCode: lower.endsWith('.xls') ? 'IS_XLS_BINARY' : 'LEGACY_DOC_BINARY',
+          error: lower.endsWith('.xls')
+            ? 'Tệp là Excel .xls.'
+            : 'Tệp Word định dạng cũ (.doc nhị phân) không hỗ trợ đọc trực tiếp để tránh lỗi font. Thầy/Cô vui lòng mở tệp bằng Microsoft Word rồi chọn Lưu dưới dạng .docx (Word Document) hoặc .txt (UTF-8) và tải lại!'
+        });
+        return;
+      }
+      if (isPdf) {
+        sendJson(res, 400, { success: false, errorCode: 'PDF_USE_CLIENT', error: 'Vui lòng đọc PDF qua pdfjsLib.' });
+        return;
+      }
+
+      const txtRes = decodeSmartTextBuffer(fileBuffer);
+      if (txtRes.ok) {
+        sendJson(res, 200, { success: true, format: 'text', encoding: txtRes.encoding, text: txtRes.text });
+      } else {
+        sendJson(res, 400, { success: false, errorCode: txtRes.errorCode || 'DECODE_ERROR', error: txtRes.error });
+      }
+    } catch (e) {
+      sendJson(res, 500, { success: false, errorCode: 'EXTRACT_EXCEPTION', error: e.message || 'Lỗi trích xuất tệp đề.' });
+    }
     return;
   }
 
