@@ -1542,18 +1542,66 @@ class LMSApp {
       .trim();
   }
 
+  _htmlToNumberedText(htmlStr) {
+    const raw = String(htmlStr || '');
+    if (!raw.trim()) return '';
+    // Keep numbered <ol><li> sequences intact for Word auto-numbered lists
+    let out = raw.replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_, inner) => {
+      let n = 0;
+      return '\n' + inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (__, liBody) => {
+        n += 1;
+        const cleanLi = liBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        return cleanLi ? `${n}. ${cleanLi}\n` : '';
+      });
+    });
+    out = out
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, '\n')
+      .replace(/<\/(?:td|th)>/gi, '   ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    return out
+      .split('\n')
+      .map(l => l.replace(/[ \t]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   async _extractDocxTextWithFallbacks(arrayBuffer, fileName = 'file.docx') {
-    // 1. Mammoth (browser CDN)
-    if (typeof window.mammoth !== 'undefined' && typeof window.mammoth.extractRawText === 'function') {
+    const isFileProto = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+
+    // 1. Offline local Node server extractor FIRST (built-in zlib: preserves word/numbering.xml auto-numbers, tables, textboxes, and OMML math!)
+    if (typeof fetch !== 'undefined' && !isFileProto) {
       try {
-        const res = await window.mammoth.extractRawText({ arrayBuffer });
-        if (res && String(res.value || '').trim().length > 0) {
-          return res.value;
+        const resp = await fetch('/api/extract-exam-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName, dataBase64: this._arrayBufferToBase64(arrayBuffer) })
+        });
+        const json = await resp.json().catch(() => null);
+        if (resp.ok && json && json.success && json.text) {
+          return json.text;
         }
-      } catch (e) {}
+        if (json && json.errorCode) {
+          const srvErr = new Error(json.error);
+          srvErr._fromServer = true;
+          throw srvErr;
+        }
+      } catch (fetchErr) {
+        if (fetchErr && fetchErr._fromServer) {
+          throw fetchErr;
+        }
+      }
     }
 
-    // 2. JSZip direct word/document.xml extraction
+    // 2. JSZip direct word/document.xml extraction (if running purely static via file://)
     if (typeof window.JSZip !== 'undefined') {
       try {
         const zip = await window.JSZip.loadAsync(arrayBuffer);
@@ -1566,20 +1614,23 @@ class LMSApp {
       } catch (e) {}
     }
 
-    // 3. Offline local Node server extractor (built-in zlib, works 100% without CDN/internet)
-    if (typeof fetch !== 'undefined') {
-      const resp = await fetch('/api/extract-exam-file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileName, dataBase64: this._arrayBufferToBase64(arrayBuffer) })
-      });
-      const json = await resp.json().catch(() => null);
-      if (resp.ok && json && json.success && json.text) {
-        return json.text;
-      }
-      if (json && json.error) {
-        throw new Error(json.error);
-      }
+    // 3. Mammoth convertToHtml (preserves <ol><li> numbering better than extractRawText)
+    if (typeof window.mammoth !== 'undefined' && typeof window.mammoth.convertToHtml === 'function') {
+      try {
+        const htmlRes = await window.mammoth.convertToHtml({ arrayBuffer });
+        const txt = this._htmlToNumberedText(htmlRes && htmlRes.value);
+        if (txt.length > 0) return txt;
+      } catch (e) {}
+    }
+
+    // 4. Mammoth raw text final fallback
+    if (typeof window.mammoth !== 'undefined' && typeof window.mammoth.extractRawText === 'function') {
+      try {
+        const res = await window.mammoth.extractRawText({ arrayBuffer });
+        if (res && String(res.value || '').trim().length > 0) {
+          return res.value;
+        }
+      } catch (e) {}
     }
 
     throw new Error('Không thể giải mã tệp Word (.docx). Vui lòng kiểm tra lại tệp không bị đặt mật khẩu hoặc thử lưu lại dạng .docx/.txt UTF-8.');
@@ -5481,8 +5532,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
     // Tách dòng nếu tiêu đề Phần / Câu hỏi bị dính liền trên một dòng ngang (bảng Word / PDF 2 cột)
     text = text
-      .replace(/([^\n])\s+(?=(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4])\b)/g, '$1\n')
-      .replace(/([^\n])\s{2,}(?=(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question)\s*\d+\s*[:.)])/gi, '$1\n')
+      .replace(/([^\n])\s+(?=(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])\b)/g, '$1\n')
+      .replace(/([^\n])\s{2,}(?=(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question)\s*\d+\s*[:.)\/\-])/gi, '$1\n')
       .replace(/(?:^|\n)\s*[-–—=*\s]{2,}HẾT[-–—=*\s.!]*$/gmi, '\n');
 
     // Thu thập Bảng đáp án tổng hợp ở cuối đề (nếu có) trước khi tách câu hỏi
@@ -5500,7 +5551,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       }
     }
 
-    // Lọc bỏ tiêu đề phân phần (PHẦN I/II/III/IV) thành ngữ cảnh loại câu hỏi cho các câu phía sau
+    // Lọc bỏ tiêu đề phân phần (PHẦN I/II/III/IV, I. TRẮC NGHIỆM, II. TỰ LUẬN...) thành ngữ cảnh loại câu hỏi cho các câu phía sau
     const linesWithHint = text.split('\n');
     const cleanedLines = [];
     const lineSecHints = [];
@@ -5508,11 +5559,15 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
     for (const line of linesWithHint) {
       const trimmed = line.trim();
-      const isSectionBanner = /^(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4])(?:\s*[.:–\-]|\s+|$)/i.test(trimmed) ||
-        /^(?:[IVX]+|[A-D])\.\s+(?:PHẦN\s+)?(?:TRẮC\s+NGHIỆM|TỰ\s+LUẬN|TRẢ\s+LỜI\s+NGẮN|ĐÚNG\s*[\/\-]?\s*SAI)/i.test(trimmed);
-      if (isSectionBanner && !/\b(?:Câu|Bài)\s*\d+/i.test(trimmed)) {
-        const lower = trimmed.toLowerCase();
-        if (/đúng\s*[\/\-]?\s*sai/.test(lower)) activeSecHint = 'dung_sai';
+      const lower = trimmed.toLowerCase();
+      const hasSectionKeywords = /(?:trắc\s*nghiệm|tự\s*luận|trả\s*lời\s*ngắn|đúng\s*[\/\-–]?\s*sai|nhiều\s*(?:phương\s*án|lựa\s*chọn))/.test(lower);
+      const isSectionBanner = (
+        /^(?:[*•+\-–—\s]*)?(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])(?:\s*[.:–\-\/]|\s+|$)/i.test(trimmed) ||
+        (/^(?:[*•+\-–—\s]*)?(?:[IVX]+|[A-D])\s*[.):\/]\s+/.test(trimmed) && hasSectionKeywords && trimmed.length < 110) ||
+        (hasSectionKeywords && trimmed.length < 85 && !/[?]/.test(trimmed) && !/\bA\s*[.:)]/.test(trimmed))
+      );
+      if (isSectionBanner && !/\b(?:Câu(?:\s*(?:số|hỏi))?|Bài)\s*\d+/i.test(trimmed)) {
+        if (/đúng\s*[\/\-–]?\s*sai/.test(lower)) activeSecHint = 'dung_sai';
         else if (/trả\s*lời\s*ngắn/.test(lower)) activeSecHint = 'tra_loi_ngan';
         else if (/tự\s*luận/.test(lower)) activeSecHint = 'tu_luan';
         else if (/trắc\s*nghiệm|nhiều\s*(?:phương\s*án|lựa\s*chọn)/.test(lower)) activeSecHint = 'trac_nghiem';
@@ -5522,20 +5577,21 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       lineSecHints.push(activeSecHint);
     }
 
-    const qStartLineRe = /^\s*(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+\s*[:.)]?|\[(?:Câu|Bài)\s*\d+\])/i;
-    const numStartLineRe = /^\s*(\d{1,3})\s*[.)]\s+\S/;
+    const qStartLineRe = /^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+\s*(?:[:.)\/]|[-–—])?|\[(?:Câu|Bài)\s*\d+\])/i;
+    const numStartLineRe = /^\s*(?:[*•+\-]+\s*)?(\d{1,3})\s*(?:[.):]|[-–—]\s+)\s*\S/;
     const hasBlockContentHint = (txt) => (
       /(?:^|\n)\s*[*]?[A-D]\s*[.:)]\s+/.test(txt) ||
-      /(?:^|\n)\s*[a-d]\s*\)\s+/.test(txt) ||
+      /(?:^|\n)\s*[a-d]\s*[.)]\s+/.test(txt) ||
       /\?/.test(txt) ||
       /(?:Đáp\s*án|Lời\s*giải)/i.test(txt)
     );
 
-    // Tách theo dòng bắt đầu Câu hỏi (hỗ trợ cả "Câu 13", "Câu13", "Bài 13", "[Câu 13]", hoặc đánh số tuần tự 13. 14. ...)
+    // Tách theo dòng bắt đầu Câu hỏi (hỗ trợ cả "Câu 13", "Câu13", "Bài 1", "[Câu 13]", hoặc đánh số tuần tự 13. 14. ... / I. -> II. Tự luận 1. 2.)
     let rawBlocks = [];
     let currentBuf = [];
     let currentHint = null;
     let lastQNum = 0;
+    let inSolutionSection = false;
 
     const flushBuf = () => {
       const joined = currentBuf.join('\n').trim();
@@ -5543,6 +5599,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         rawBlocks.push({ text: joined, secHint: currentHint });
       }
       currentBuf = [];
+      inSolutionSection = false;
     };
 
     const explicitQLineCount = cleanedLines.filter(l => qStartLineRe.test(l)).length;
@@ -5551,25 +5608,28 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     for (let li = 0; li < cleanedLines.length; li++) {
       const line = cleanedLines[li];
       const hintHere = lineSecHints[li] || null;
-      const qNumMatch = line.match(/^\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*(\d+)\s*[:.)]?|^\s*\[(?:Câu|Bài)\s*(\d+)\]/i);
+      const qNumMatch = line.match(/^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*(\d+)|\[(?:Câu|Bài)\s*(\d+)\])/i);
       const numMatch = line.match(numStartLineRe);
 
       let isNewQuestion = false;
       if (qNumMatch) {
         isNewQuestion = true;
         lastQNum = parseInt(qNumMatch[1] || qNumMatch[2], 10) || (lastQNum + 1);
-      } else if (numMatch) {
+      } else if (numMatch && !inSolutionSection) {
         const nVal = parseInt(numMatch[1], 10);
         const lookahead = cleanedLines.slice(li, Math.min(cleanedLines.length, li + 7)).join('\n');
+        const isSectionSwitch = Boolean(hintHere && hintHere !== currentHint && nVal >= 1);
+        const isSectionEssayOrShort = Boolean(hintHere && hintHere !== 'trac_nghiem');
         if (explicitQLineCount >= 2) {
-          // Cho phép chuyển tiếp đánh số thuần (VD: Câu 12 xong sang 13. ... 14. ...)
-          if ((nVal === lastQNum + 1 || (nVal >= 1 && lastQNum >= 1 && hintHere !== currentHint)) && hasBlockContentHint(lookahead)) {
+          if (nVal === lastQNum + 1 || isSectionSwitch || (isSectionEssayOrShort && nVal >= 1 && nVal <= 50) || (nVal > lastQNum && hasBlockContentHint(lookahead))) {
             isNewQuestion = true;
             lastQNum = nVal;
           }
-        } else if (numericOnlyLineCount >= 2 && hasBlockContentHint(lookahead)) {
-          isNewQuestion = true;
-          lastQNum = nVal;
+        } else if (numericOnlyLineCount >= 2) {
+          if (nVal === 1 || nVal === lastQNum + 1 || isSectionSwitch || hasBlockContentHint(lookahead)) {
+            isNewQuestion = true;
+            lastQNum = nVal;
+          }
         }
       }
 
@@ -5578,6 +5638,9 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         currentHint = hintHere;
       } else if (currentBuf.length === 0) {
         currentHint = hintHere;
+      }
+      if (/^\s*(?:Lời\s*giải|Hướng\s*dẫn\s*giải|HDG)\s*[:\-]/i.test(line)) {
+        inSolutionSection = true;
       }
       currentBuf.push(line);
     }
@@ -5601,8 +5664,9 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       const origBlock = typeof entry === 'string' ? entry : entry.text;
       const secHint = typeof entry === 'string' ? null : entry.secHint;
 
-      // Tách các đáp án A. B. C. D. hoặc a) b) c) d) nếu cùng nằm trên 1 dòng ngang
-      const block = origBlock.replace(/(?:^|\n)([^\n]*)/g, (full, line) => {
+      // Gộp trường hợp chữ cái đáp án đứng 1 mình trên 1 dòng (A.\nNội dung A) và tách đáp án nằm chung 1 dòng ngang
+      const preJoinedBlock = origBlock.replace(/(^|\n)\s*([*]?[A-D]\s*[.:)])\s*\n\s*(?![*]?[A-D]\s*[.:)])([^\n]+)/g, '$1$2 $3');
+      const block = preJoinedBlock.replace(/(?:^|\n)([^\n]*)/g, (full, line) => {
         if (!line) return full;
         const prefix = full.startsWith('\n') ? '\n' : '';
         if (/([*]?[A-D]\s*[.:)]\s+)/.test(line) && /(?:\s+|\t)[*]?[B-D]\s*[.:)]\s+/.test(line)) {
@@ -5620,7 +5684,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         return full;
       });
 
-      const qNumberMatch = block.match(/^\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*(\d+)|^\s*\[(?:Câu|Bài)\s*(\d+)\]|^\s*(\d{1,3})\s*[.)]/i);
+      const qNumberMatch = block.match(/^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*(\d+)|\[(?:Câu|Bài)\s*(\d+)\]|(\d{1,3})\s*(?:[.):]|[-–—]\s))/i);
       const qNum = qNumberMatch ? parseInt(qNumberMatch[1] || qNumberMatch[2] || qNumberMatch[3], 10) : (idx + 1);
 
       // 1. Nhận diện Khối lớp: (Khối 6), (Lớp 7), [Khối 8]
@@ -5656,9 +5720,10 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       const cleanQText = (str) => {
         return (str || '')
-          .replace(/^(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+\s*[:.)]?\s*/i, '')
+          .replace(/^(?:[*•+\-–—]+\s*)?/, '')
+          .replace(/^(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+\s*(?:[:.)\/]|[-–—])?\s*/i, '')
           .replace(/^\[(?:Câu|Bài)\s*\d+\]\s*/i, '')
-          .replace(/^\d{1,3}\s*[.)]\s+/, '')
+          .replace(/^\d{1,3}\s*(?:[.):]|[-–—]\s)\s*/, '')
           .replace(/^[.:\s]+/, '')
           .replace(/\((?:Khối|Lớp)\s*[6-9][^)]*\)/gi, '')
           .replace(/\[(?:Khối|Lớp)\s*[6-9][^\]]*\]/gi, '')
@@ -5677,7 +5742,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       if (hasDSFormat) {
         const usedMatches = dsMatchesLower.length >= 2 ? dsMatchesLower : dsMatchesAny;
-        const qTextMatch = mainContent.match(/^(?:(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+|\d{1,3})\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[a-d]\))/i);
+        const qTextMatch = mainContent.match(/^(?:(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+|\d{1,3})\s*(?:[:.)\/]|[-–—])?\s*)?([\s\S]*?)(?=\n\s*[a-d]\))/i);
         const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
         const ansTokens = explicitAns ? explicitAns.split(/[\s,;\/\-|]+/).map(t => t.trim().toUpperCase()).filter(Boolean) : [];
         const items = usedMatches.slice(0, 4).map((m, mIdx) => {
@@ -5710,10 +5775,18 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         return;
       }
 
-      // 6. Kiểm tra dạng Trắc nghiệm nhiều lựa chọn (A., B., C., D. hoặc *A., *B.)
-      const optMatches = [...mainContent.matchAll(/(?:^|\n)\s*([*]?)\s*([A-D])\s*[.:)]\s*([^\n]+)/g)];
+      // 6. Kiểm tra dạng Trắc nghiệm nhiều lựa chọn (A., B., C., D., *A., hoặc chữ thường a. b. c. d.)
+      let optMatches = [...mainContent.matchAll(/(?:^|\n)\s*([*]?)\s*([A-D])\s*[.:)]\s*([^\n]+)/g)];
+      let optSplitMarker = '(?=\\n\\s*[*]?\\s*[A-D]\\s*[.:)])';
+      if (optMatches.length < 2) {
+        const lowerDotOpts = [...mainContent.matchAll(/(?:^|\n)\s*([*]?)\s*([a-d])\.\s*([^\n]+)/g)];
+        if (lowerDotOpts.length >= 2) {
+          optMatches = lowerDotOpts;
+          optSplitMarker = '(?=\\n\\s*[*]?\\s*[a-d]\\.)';
+        }
+      }
       if (optMatches.length >= 2) {
-        const qTextMatch = mainContent.match(/^(?:(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+|\d{1,3})\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[*]?\s*[A-D]\s*[.:)])/i);
+        const qTextMatch = mainContent.match(new RegExp(`^(?:(?:[*•+\\-–—]+\\s*)?(?:(?:Câu(?:\\s*(?:số|hỏi))?|Bài(?:\\s*tập)?|Question|Q)\\s*\\d+|\\d{1,3})\\s*(?:[:.)\\/]|[-–—])?\\s*)?([\\s\\S]*?)${optSplitMarker}`, 'i'));
         const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
 
         const options = [];
@@ -22173,7 +22246,15 @@ render_ai_geometry(dom) {
           cTLN ? `${cTLN} TL ngắn` : '',
           cTL ? `${cTL} Tự luận` : ''
         ].filter(Boolean).join(' • ');
-        const q1Sample = String(extracted[0].questionText || '').replace(/</g, '&lt;').slice(0, 110);
+        const escapeHtmlSafe = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const q1Sample = escapeHtmlSafe(extracted[0].questionText || '').slice(0, 110);
+        const typeTagMap = { trac_nghiem: 'TNKQ', dung_sai: 'Đúng/Sai', tra_loi_ngan: 'TL ngắn', tu_luan: 'Tự luận' };
+        const qListPreview = extracted.map((qItem, qi) => {
+          const tLabel = typeTagMap[qItem.type || 'trac_nghiem'] || 'TNKQ';
+          const qShort = escapeHtmlSafe(qItem.questionText || '').replace(/\s+/g, ' ').slice(0, 95);
+          return `<div style="padding:0.2rem 0;border-bottom:1px dashed #e2e8f0;"><strong>Câu ${qi + 1} [${tLabel}]:</strong> ${qShort}${qShort.length >= 95 ? '...' : ''}</div>`;
+        }).join('');
+        const rawSnippet = escapeHtmlSafe(String(result.rawText || '').slice(0, 2500));
 
         syncFileCountUI(false);
         statusDiv.innerHTML = `
@@ -22182,6 +22263,13 @@ render_ai_geometry(dom) {
             <div style="font-size:0.78rem;color:#334155;margin-top:0.35rem;background:#fff;padding:0.35rem 0.55rem;border-radius:6px;border:1px solid #dcfce7;">
               👀 <em>Xem trước Câu 1:</em> ${q1Sample}${q1Sample.length >= 110 ? '...' : ''}
             </div>
+            <details style="margin-top:0.4rem;font-size:0.76rem;color:#1e293b;">
+              <summary style="cursor:pointer;font-weight:700;color:#0369a1;user-select:none;">🔎 Kiểm tra toàn bộ ${extracted.length} câu & nội dung đọc được</summary>
+              <div style="max-height:150px;overflow-y:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:0.4rem 0.6rem;margin-top:0.35rem;line-height:1.4;">
+                ${qListPreview}
+              </div>
+              ${rawSnippet ? `<pre style="max-height:110px;overflow-y:auto;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.4rem;margin-top:0.3rem;font-size:0.7rem;white-space:pre-wrap;word-break:break-word;color:#475569;">${rawSnippet}</pre>` : ''}
+            </details>
           </div>`;
         this.showToast(`✅ Đã đọc thành công ${extracted.length} câu hỏi từ "${file.name}"!`);
       } catch (err) {

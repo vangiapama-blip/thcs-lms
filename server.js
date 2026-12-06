@@ -317,7 +317,7 @@ function decodeXmlEntities(str) {
     .replace(/&amp;/g, '&');
 }
 
-function readZipEntryNamesAndTarget(zipBuf, wantedLowerName) {
+function readZipEntriesMap(zipBuf, wantedLowerNamesSet) {
   if (!Buffer.isBuffer(zipBuf) || zipBuf.length < 22) return null;
   // Find End of Central Directory (0x06054b50)
   const searchStart = Math.max(0, zipBuf.length - 65560);
@@ -329,7 +329,7 @@ function readZipEntryNamesAndTarget(zipBuf, wantedLowerName) {
     }
   }
   const names = [];
-  let targetData = null;
+  const entries = {};
 
   if (eocdOffset !== -1) {
     const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
@@ -346,43 +346,181 @@ function readZipEntryNamesAndTarget(zipBuf, wantedLowerName) {
       const entryName = zipBuf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
       names.push(entryName);
 
-      if (entryName.toLowerCase() === wantedLowerName && localHeaderOffset + 30 <= zipBuf.length && zipBuf.readUInt32LE(localHeaderOffset) === 0x04034b50) {
+      const lower = entryName.toLowerCase();
+      if (wantedLowerNamesSet.has(lower) && localHeaderOffset + 30 <= zipBuf.length && zipBuf.readUInt32LE(localHeaderOffset) === 0x04034b50) {
         const lhNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
         const lhExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
         const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
         const compressedSlice = zipBuf.subarray(dataStart, dataStart + compSize);
-        if (method === 0) targetData = compressedSlice;
-        else if (method === 8) targetData = zlib.inflateRawSync(compressedSlice);
+        if (method === 0) entries[lower] = compressedSlice;
+        else if (method === 8) entries[lower] = zlib.inflateRawSync(compressedSlice);
       }
       ptr += 46 + nameLen + extraLen + commentLen;
     }
   }
-  return { names, targetData };
+  return { names, entries };
 }
 
-function extractTextFromDocxBuffer(buf) {
-  const zipRes = readZipEntryNamesAndTarget(buf, 'word/document.xml');
-  if (!zipRes) return { ok: false, errorCode: 'INVALID_ZIP', error: 'Không giải mã được cấu trúc ZIP của tệp Word (.docx).' };
-  const hasExcel = zipRes.names.some(n => n.toLowerCase() === 'xl/workbook.xml');
-  if (!zipRes.targetData && hasExcel) {
-    return { ok: false, isExcelZip: true, errorCode: 'IS_XLSX', error: 'Tệp này là bảng tính Excel (.xlsx), không phải Word.' };
+function toRomanNumeral(num) {
+  const n = Math.max(1, Math.min(3999, parseInt(num, 10) || 1));
+  const table = [
+    [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'],
+    [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
+    [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']
+  ];
+  let rem = n, out = '';
+  for (const [val, sym] of table) {
+    while (rem >= val) { out += sym; rem -= val; }
   }
-  if (!zipRes.targetData) {
-    return { ok: false, errorCode: 'MISSING_DOC_XML', error: 'Tệp .docx không chứa nội dung văn bản word/document.xml.' };
+  return out;
+}
+
+function formatDocxListValue(val, numFmt) {
+  const n = parseInt(val, 10) || 1;
+  switch (numFmt) {
+    case 'upperLetter': return String.fromCharCode(65 + ((n - 1) % 26));
+    case 'lowerLetter': return String.fromCharCode(97 + ((n - 1) % 26));
+    case 'upperRoman':  return toRomanNumeral(n);
+    case 'lowerRoman':  return toRomanNumeral(n).toLowerCase();
+    case 'decimal':
+    default:            return String(n);
+  }
+}
+
+function parseDocxNumberingXml(numberingXmlStr) {
+  const abstractMap = {};
+  const numMap = {};
+  if (!numberingXmlStr) return { abstractMap, numMap };
+
+  const absMatches = numberingXmlStr.match(/<w:abstractNum\b[\s\S]*?<\/w:abstractNum>/gi) || [];
+  for (const absXml of absMatches) {
+    const idM = absXml.match(/<w:abstractNum\b[^>]*w:abstractNumId=["']([^"']+)["']/i);
+    if (!idM) continue;
+    const lvls = {};
+    const lvlMatches = absXml.match(/<w:lvl\b[\s\S]*?<\/w:lvl>/gi) || [];
+    for (const lvlXml of lvlMatches) {
+      const ilvlM = lvlXml.match(/<w:lvl\b[^>]*w:ilvl=["'](\d+)["']/i);
+      const ilvl = ilvlM ? ilvlM[1] : '0';
+      const startM = lvlXml.match(/<w:start\b[^>]*w:val=["'](\d+)["']/i);
+      const fmtM = lvlXml.match(/<w:numFmt\b[^>]*w:val=["']([^"']+)["']/i);
+      const txtM = lvlXml.match(/<w:lvlText\b[^>]*w:val=["']([^"']*)["']/i);
+      lvls[ilvl] = {
+        start: startM ? parseInt(startM[1], 10) : 1,
+        numFmt: fmtM ? fmtM[1] : 'decimal',
+        lvlText: txtM ? decodeXmlEntities(txtM[1]) : `%${parseInt(ilvl, 10) + 1}.`
+      };
+    }
+    abstractMap[idM[1]] = lvls;
   }
 
-  let xml = zipRes.targetData.toString('utf8');
-  // Bảo toàn dấu xuống dòng giữa các đoạn văn, ô bảng, tab
-  xml = xml
-    .replace(/<w:tab\b[^>]*\/?>/gi, '\t')
-    .replace(/<w:br\b[^>]*\/?>/gi, '\n')
-    .replace(/<w:cr\b[^>]*\/?>/gi, '\n')
-    .replace(/<\/w:p>/gi, '\n')
-    .replace(/<\/w:tr>/gi, '\n')
-    .replace(/<\/w:tc>/gi, '   ')
-    .replace(/<[^>]+>/g, '');
+  const numMatches = numberingXmlStr.match(/<w:num\b[\s\S]*?<\/w:num>/gi) || [];
+  for (const nXml of numMatches) {
+    const nidM = nXml.match(/<w:num\b[^>]*w:numId=["']([^"']+)["']/i);
+    const aidM = nXml.match(/<w:abstractNumId\b[^>]*w:val=["']([^"']+)["']/i);
+    if (!nidM || !aidM) continue;
+    const overrides = {};
+    const ovMatches = nXml.match(/<w:lvlOverride\b[\s\S]*?<\/w:lvlOverride>/gi) || [];
+    for (const ovXml of ovMatches) {
+      const ilvlM = ovXml.match(/<w:lvlOverride\b[^>]*w:ilvl=["'](\d+)["']/i);
+      const stM = ovXml.match(/<w:startOverride\b[^>]*w:val=["'](\d+)["']/i);
+      if (ilvlM && stM) overrides[ilvlM[1]] = parseInt(stM[1], 10);
+    }
+    numMap[nidM[1]] = { abstractNumId: aidM[1], overrides };
+  }
+  return { abstractMap, numMap };
+}
 
-  const text = decodeXmlEntities(xml)
+function renderDocxDocumentXml(docXmlStr, numberingXmlStr) {
+  const { abstractMap, numMap } = parseDocxNumberingXml(numberingXmlStr);
+  const counters = {};
+
+  const nextPrefixForNumPr = (numId, ilvl) => {
+    if (!numId || numId === '0') return '';
+    const numDef = numMap[numId];
+    if (!numDef) return '';
+    const abs = abstractMap[numDef.abstractNumId];
+    if (!abs) return '';
+    const lvlDef = abs[String(ilvl)];
+    if (!lvlDef || lvlDef.numFmt === 'bullet' || lvlDef.numFmt === 'none') return '';
+
+    if (!counters[numId]) counters[numId] = {};
+    const lvlNum = parseInt(ilvl, 10) || 0;
+    const startVal = (numDef.overrides[String(ilvl)] !== undefined) ? numDef.overrides[String(ilvl)] : lvlDef.start;
+    counters[numId][lvlNum] = (counters[numId][lvlNum] === undefined) ? startVal : (counters[numId][lvlNum] + 1);
+    for (let k = lvlNum + 1; k < 9; k++) delete counters[numId][k];
+
+    const tpl = lvlDef.lvlText || `%${lvlNum + 1}.`;
+    return tpl.replace(/%([1-9])/g, (_, d) => {
+      const targetLvl = parseInt(d, 10) - 1;
+      const targetDef = abs[String(targetLvl)];
+      const curVal = counters[numId][targetLvl] !== undefined ? counters[numId][targetLvl] : (targetDef ? targetDef.start : 1);
+      return formatDocxListValue(curVal, targetDef ? targetDef.numFmt : 'decimal');
+    }).trim();
+  };
+
+  const out = [];
+  const paraStack = [];
+  let skipDepth = 0;
+  const appendText = (s) => {
+    if (skipDepth > 0) return;
+    if (paraStack.length > 0) paraStack[paraStack.length - 1].buf += s;
+    else out.push(s);
+  };
+
+  const tokRe = /<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>|<[^>]+>|[^<]+/g;
+  let m;
+  while ((m = tokRe.exec(docXmlStr)) !== null) {
+    const tok = m[0];
+    if (!tok.startsWith('<')) {
+      appendText(tok);
+      continue;
+    }
+    if (/^<w:pPr\b/i.test(tok)) {
+      if (paraStack.length > 0) {
+        const numPrM = tok.match(/<w:numPr\b[^>]*>([\s\S]*?)<\/w:numPr>/i);
+        if (numPrM) {
+          const ilvlM = numPrM[1].match(/<w:ilvl\b[^>]*w:val=["'](\d+)["']/i);
+          const numIdM = numPrM[1].match(/<w:numId\b[^>]*w:val=["']([^"']+)["']/i);
+          if (numIdM) {
+            paraStack[paraStack.length - 1].prefix = nextPrefixForNumPr(numIdM[1], ilvlM ? ilvlM[1] : '0');
+          }
+        }
+      }
+      continue;
+    }
+    if (/^<(?:w:instrText|w:delText|w:fldData)\b(?![^>]*\/>)/i.test(tok)) {
+      skipDepth++;
+      continue;
+    }
+    if (/^<\/(?:w:instrText|w:delText|w:fldData)>/i.test(tok)) {
+      if (skipDepth > 0) skipDepth--;
+      continue;
+    }
+    if (/^<w:p\b(?![^>]*\/>)/i.test(tok)) {
+      paraStack.push({ buf: '', prefix: '' });
+      continue;
+    }
+    if (/^<\/w:p>/i.test(tok)) {
+      const finished = paraStack.pop();
+      if (finished) {
+        const bodyText = decodeXmlEntities(finished.buf);
+        const trimmedBody = bodyText.trim();
+        let line = bodyText;
+        if (finished.prefix && trimmedBody && !/^(?:Câu|Bài|Question|PHẦN|Phần|[A-Da-d]\s*[.):]|\d{1,3}\s*[.):])/i.test(trimmedBody)) {
+          line = finished.prefix + ' ' + trimmedBody;
+        }
+        if (paraStack.length > 0) paraStack[paraStack.length - 1].buf += line + '\n';
+        else out.push(line + '\n');
+      }
+      continue;
+    }
+    if (/^<w:tab\b/i.test(tok)) appendText('\t');
+    else if (/^<(?:w:br|w:cr)\b/i.test(tok)) appendText('\n');
+    else if (/^<\/w:tc>/i.test(tok)) appendText('   ');
+    else if (/^<\/w:tr>/i.test(tok)) appendText('\n');
+  }
+
+  return out.join('')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
@@ -390,6 +528,25 @@ function extractTextFromDocxBuffer(buf) {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function extractTextFromDocxBuffer(buf) {
+  const zipRes = readZipEntriesMap(buf, new Set(['word/document.xml', 'word/numbering.xml']));
+  if (!zipRes) return { ok: false, errorCode: 'INVALID_ZIP', error: 'Không giải mã được cấu trúc ZIP của tệp Word (.docx).' };
+  const docBuf = zipRes.entries['word/document.xml'];
+  const numBuf = zipRes.entries['word/numbering.xml'];
+  const hasExcel = zipRes.names.some(n => n.toLowerCase() === 'xl/workbook.xml');
+  if (!docBuf && hasExcel) {
+    return { ok: false, isExcelZip: true, errorCode: 'IS_XLSX', error: 'Tệp này là bảng tính Excel (.xlsx), không phải Word.' };
+  }
+  if (!docBuf) {
+    return { ok: false, errorCode: 'MISSING_DOC_XML', error: 'Tệp .docx không chứa nội dung văn bản word/document.xml.' };
+  }
+
+  const text = renderDocxDocumentXml(
+    docBuf.toString('utf8'),
+    numBuf ? numBuf.toString('utf8') : ''
+  );
 
   return { ok: true, text };
 }
