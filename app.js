@@ -1585,6 +1585,49 @@ class LMSApp {
     throw new Error('Không thể giải mã tệp Word (.docx). Vui lòng kiểm tra lại tệp không bị đặt mật khẩu hoặc thử lưu lại dạng .docx/.txt UTF-8.');
   }
 
+  /** Fisher-Yates unbiased in-place copy shuffle. */
+  _shuffleQuestionsPool(list) {
+    const copy = [...(list || [])];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  }
+
+  /** Locate real header row in Excel worksheet (handles banner rows above table headers). */
+  _extractNormalizedExcelRows(ws) {
+    if (!ws || typeof XLSX === 'undefined') return [];
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+    if (!Array.isArray(aoa) || aoa.length === 0) return XLSX.utils.sheet_to_json(ws);
+    let headerIdx = -1;
+    const maxScan = Math.min(10, aoa.length);
+    for (let r = 0; r < maxScan; r++) {
+      const rowCells = (aoa[r] || []).map(c => String(c || '').trim().toLowerCase());
+      const nonEmptyCount = rowCells.filter(Boolean).length;
+      if (nonEmptyCount >= 2 && rowCells.some(c =>
+        c.includes('câu hỏi') || c.includes('nội dung') || c === 'question' ||
+        c === 'đề bài' || c === 'noi_dung' || c === 'cau hoi'
+      )) {
+        headerIdx = r;
+        break;
+      }
+    }
+    if (headerIdx <= 0) return XLSX.utils.sheet_to_json(ws);
+    const headers = (aoa[headerIdx] || []).map((h, i) => String(h || '').trim() || `COL_${i}`);
+    const result = [];
+    for (let r = headerIdx + 1; r < aoa.length; r++) {
+      const row = aoa[r] || [];
+      if (!row.some(cell => String(cell || '').trim() !== '')) continue;
+      const obj = {};
+      headers.forEach((h, cIdx) => {
+        if (row[cIdx] !== undefined && row[cIdx] !== '') obj[h] = row[cIdx];
+      });
+      result.push(obj);
+    }
+    return result;
+  }
+
   async extractQuestionsFromUploadedFile(file, defaultGrade = 6, defaultSubjectId = 'toan') {
     if (!file) throw new Error('Chưa chọn tệp nào.');
     const fileName = String(file.name || 'file');
@@ -1601,7 +1644,7 @@ class LMSApp {
       const wb = XLSX.read(u8, { type: 'array' });
       const sheetName = wb.SheetNames[0];
       const ws = wb.Sheets[sheetName];
-      const rows = XLSX.utils.sheet_to_json(ws);
+      const rows = this._extractNormalizedExcelRows(ws);
       return {
         format: 'excel',
         rawText: '',
@@ -1643,7 +1686,7 @@ class LMSApp {
           try {
             const wb = XLSX.read(u8, { type: 'array' });
             if (wb && wb.SheetNames && wb.SheetNames.length > 0 && String(docxErr.message || '').includes('Excel')) {
-              const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+              const rows = this._extractNormalizedExcelRows(wb.Sheets[wb.SheetNames[0]]);
               return {
                 format: 'excel',
                 rawText: '',
@@ -5429,44 +5472,156 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
   parseQuestionsFromText(rawText, defaultGrade = 6, defaultSubjectId = 'toan') {
     if (!rawText || !rawText.trim()) return [];
-    const text = String(rawText)
+    let text = String(rawText)
       .replace(/^\uFEFF/, '')
       .replace(/[\u200B-\u200D]/g, '')
       .replace(/\u00A0/g, ' ')
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n');
 
-    // Tách theo Câu 1:, Câu 1., Câu 1), Bài 1:, [Câu 1]
-    const pattern = /(?:^|\n)\s*(?=(?:Câu|Bài|Question)\s+\d+\s*[:.)]?|\[(?:Câu|Bài)\s+\d+\])/i;
-    let rawBlocks = text.split(pattern).map(b => b.trim()).filter(b => b.length > 4);
+    // Tách dòng nếu tiêu đề Phần / Câu hỏi bị dính liền trên một dòng ngang (bảng Word / PDF 2 cột)
+    text = text
+      .replace(/([^\n])\s+(?=(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4])\b)/g, '$1\n')
+      .replace(/([^\n])\s{2,}(?=(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question)\s*\d+\s*[:.)])/gi, '$1\n')
+      .replace(/(?:^|\n)\s*[-–—=*\s]{2,}HẾT[-–—=*\s.!]*$/gmi, '\n');
+
+    // Thu thập Bảng đáp án tổng hợp ở cuối đề (nếu có) trước khi tách câu hỏi
+    const footerAnswerMap = {};
+    const footerAnsHeading = text.match(/\n\s*(?:[-=*\s]*)(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN(?:\s+(?:ĐỀ|CHUẨN|THAM\s+KHẢO|CHI\s+TIẾT))?)\s*[:.]?\s*\n([\s\S]+)$/i);
+    if (footerAnsHeading && footerAnsHeading.index > text.length * 0.45) {
+      const tail = footerAnsHeading[1];
+      const hasFullQuestionOpts = /(?:^|\n)\s*A\s*[.:)]\s+[^\n]{4,}\n\s*B\s*[.:)]\s+/i.test(tail);
+      const ansPairs = [...tail.matchAll(/(?:Câu\s*)?(\d{1,3})\s*[-.:)]\s*([A-D])\b/gi)];
+      if (!hasFullQuestionOpts && ansPairs.length >= 2) {
+        ansPairs.forEach(m => {
+          footerAnswerMap[parseInt(m[1], 10)] = m[2].toUpperCase();
+        });
+        text = text.slice(0, footerAnsHeading.index).trim();
+      }
+    }
+
+    // Lọc bỏ tiêu đề phân phần (PHẦN I/II/III/IV) thành ngữ cảnh loại câu hỏi cho các câu phía sau
+    const linesWithHint = text.split('\n');
+    const cleanedLines = [];
+    const lineSecHints = [];
+    let activeSecHint = null;
+
+    for (const line of linesWithHint) {
+      const trimmed = line.trim();
+      const isSectionBanner = /^(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4])(?:\s*[.:–\-]|\s+|$)/i.test(trimmed) ||
+        /^(?:[IVX]+|[A-D])\.\s+(?:PHẦN\s+)?(?:TRẮC\s+NGHIỆM|TỰ\s+LUẬN|TRẢ\s+LỜI\s+NGẮN|ĐÚNG\s*[\/\-]?\s*SAI)/i.test(trimmed);
+      if (isSectionBanner && !/\b(?:Câu|Bài)\s*\d+/i.test(trimmed)) {
+        const lower = trimmed.toLowerCase();
+        if (/đúng\s*[\/\-]?\s*sai/.test(lower)) activeSecHint = 'dung_sai';
+        else if (/trả\s*lời\s*ngắn/.test(lower)) activeSecHint = 'tra_loi_ngan';
+        else if (/tự\s*luận/.test(lower)) activeSecHint = 'tu_luan';
+        else if (/trắc\s*nghiệm|nhiều\s*(?:phương\s*án|lựa\s*chọn)/.test(lower)) activeSecHint = 'trac_nghiem';
+        continue;
+      }
+      cleanedLines.push(line);
+      lineSecHints.push(activeSecHint);
+    }
+
+    const qStartLineRe = /^\s*(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+\s*[:.)]?|\[(?:Câu|Bài)\s*\d+\])/i;
+    const numStartLineRe = /^\s*(\d{1,3})\s*[.)]\s+\S/;
+    const hasBlockContentHint = (txt) => (
+      /(?:^|\n)\s*[*]?[A-D]\s*[.:)]\s+/.test(txt) ||
+      /(?:^|\n)\s*[a-d]\s*\)\s+/.test(txt) ||
+      /\?/.test(txt) ||
+      /(?:Đáp\s*án|Lời\s*giải)/i.test(txt)
+    );
+
+    // Tách theo dòng bắt đầu Câu hỏi (hỗ trợ cả "Câu 13", "Câu13", "Bài 13", "[Câu 13]", hoặc đánh số tuần tự 13. 14. ...)
+    let rawBlocks = [];
+    let currentBuf = [];
+    let currentHint = null;
+    let lastQNum = 0;
+
+    const flushBuf = () => {
+      const joined = currentBuf.join('\n').trim();
+      if (joined.length > 4) {
+        rawBlocks.push({ text: joined, secHint: currentHint });
+      }
+      currentBuf = [];
+    };
+
+    const explicitQLineCount = cleanedLines.filter(l => qStartLineRe.test(l)).length;
+    const numericOnlyLineCount = cleanedLines.filter(l => numStartLineRe.test(l)).length;
+
+    for (let li = 0; li < cleanedLines.length; li++) {
+      const line = cleanedLines[li];
+      const hintHere = lineSecHints[li] || null;
+      const qNumMatch = line.match(/^\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*(\d+)\s*[:.)]?|^\s*\[(?:Câu|Bài)\s*(\d+)\]/i);
+      const numMatch = line.match(numStartLineRe);
+
+      let isNewQuestion = false;
+      if (qNumMatch) {
+        isNewQuestion = true;
+        lastQNum = parseInt(qNumMatch[1] || qNumMatch[2], 10) || (lastQNum + 1);
+      } else if (numMatch) {
+        const nVal = parseInt(numMatch[1], 10);
+        const lookahead = cleanedLines.slice(li, Math.min(cleanedLines.length, li + 7)).join('\n');
+        if (explicitQLineCount >= 2) {
+          // Cho phép chuyển tiếp đánh số thuần (VD: Câu 12 xong sang 13. ... 14. ...)
+          if ((nVal === lastQNum + 1 || (nVal >= 1 && lastQNum >= 1 && hintHere !== currentHint)) && hasBlockContentHint(lookahead)) {
+            isNewQuestion = true;
+            lastQNum = nVal;
+          }
+        } else if (numericOnlyLineCount >= 2 && hasBlockContentHint(lookahead)) {
+          isNewQuestion = true;
+          lastQNum = nVal;
+        }
+      }
+
+      if (isNewQuestion) {
+        flushBuf();
+        currentHint = hintHere;
+      } else if (currentBuf.length === 0) {
+        currentHint = hintHere;
+      }
+      currentBuf.push(line);
+    }
+    flushBuf();
 
     // Loại bỏ phần tiêu đề chung ở đầu đề thi (VD: TRƯỜNG THCS..., ĐỀ KIỂM TRA...) nếu có nhiều block Câu hỏi theo sau
-    if (rawBlocks.length > 1 && !/^(?:Câu|Bài|Question|\[Câu|\[Bài)/i.test(rawBlocks[0])) {
+    if (rawBlocks.length > 1 && !qStartLineRe.test(rawBlocks[0].text) && !numStartLineRe.test(rawBlocks[0].text)) {
       rawBlocks = rawBlocks.slice(1);
     }
 
     if (rawBlocks.length <= 1 && text.length > 80) {
       const doubleNewlineBlocks = text.split(/\n\s*\n/).map(b => b.trim()).filter(b => b.length > 5);
       if (doubleNewlineBlocks.length > 1) {
-        rawBlocks = doubleNewlineBlocks;
+        rawBlocks = doubleNewlineBlocks.map(b => ({ text: b, secHint: null }));
       }
     }
 
     const parsedList = [];
 
-    rawBlocks.forEach((origBlock, idx) => {
-      // Tách các đáp án A. ... B. ... C. ... D. ... nếu cùng nằm trên 1 dòng ngang
+    rawBlocks.forEach((entry, idx) => {
+      const origBlock = typeof entry === 'string' ? entry : entry.text;
+      const secHint = typeof entry === 'string' ? null : entry.secHint;
+
+      // Tách các đáp án A. B. C. D. hoặc a) b) c) d) nếu cùng nằm trên 1 dòng ngang
       const block = origBlock.replace(/(?:^|\n)([^\n]*)/g, (full, line) => {
         if (!line) return full;
         const prefix = full.startsWith('\n') ? '\n' : '';
         if (/([*]?[A-D]\s*[.:)]\s+)/.test(line) && /(?:\s+|\t)[*]?[B-D]\s*[.:)]\s+/.test(line)) {
           const splitLine = line
-            .replace(/([?:])\s+([*]?A\s*[.:)]\s+)/g, '$1\n$2')
+            .replace(/(\S)\s+([*]?A\s*[.:)]\s+)/g, '$1\n$2')
             .replace(/\s+([*]?[B-D]\s*[.:)]\s+)/g, '\n$1');
           return prefix + splitLine;
         }
+        if (/(?:^|\s)[a-d]\)\s+/.test(line) && /\s+[b-d]\)\s+/.test(line)) {
+          const splitDs = line
+            .replace(/(\S)\s+(a\)\s+)/g, '$1\n$2')
+            .replace(/\s+([b-d]\)\s+)/g, '\n$1');
+          return prefix + splitDs;
+        }
         return full;
       });
+
+      const qNumberMatch = block.match(/^\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*(\d+)|^\s*\[(?:Câu|Bài)\s*(\d+)\]|^\s*(\d{1,3})\s*[.)]/i);
+      const qNum = qNumberMatch ? parseInt(qNumberMatch[1] || qNumberMatch[2] || qNumberMatch[3], 10) : (idx + 1);
 
       // 1. Nhận diện Khối lớp: (Khối 6), (Lớp 7), [Khối 8]
       let grade = defaultGrade;
@@ -5489,40 +5644,53 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         mainContent = block.substring(0, expMatch.index).trim();
       }
 
-      // 4. Tách dòng Đáp án: ... nếu có
+      // 4. Tách dòng Đáp án: ... nếu có (hoặc lấy từ Bảng đáp án cuối đề)
       let explicitAns = null;
       const ansLineMatch = mainContent.match(/(?:^|\n)\s*(?:Đáp\s*án(?:\s*đúng)?|Đ\/A)\s*[:\-]?\s*([^\n]+)/i);
       if (ansLineMatch) {
         explicitAns = ansLineMatch[1].trim();
         mainContent = mainContent.substring(0, ansLineMatch.index).trim();
+      } else if (footerAnswerMap[qNum]) {
+        explicitAns = footerAnswerMap[qNum];
       }
 
       const cleanQText = (str) => {
         return (str || '')
-          .replace(/^(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*/i, '')
+          .replace(/^(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+\s*[:.)]?\s*/i, '')
           .replace(/^\[(?:Câu|Bài)\s*\d+\]\s*/i, '')
+          .replace(/^\d{1,3}\s*[.)]\s+/, '')
           .replace(/^[.:\s]+/, '')
           .replace(/\((?:Khối|Lớp)\s*[6-9][^)]*\)/gi, '')
           .replace(/\[(?:Khối|Lớp)\s*[6-9][^\]]*\]/gi, '')
           .trim();
       };
 
-      // 5. Kiểm tra dạng Đúng - Sai (có a), b), c), d) và (Đ)/(S))
-      const dsMatches = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)];
-      const hasDSFormat = dsMatches.length >= 2 && dsMatches.some(m => /\((?:Đ|S|Đúng|Sai)\)/i.test(m[0]));
+      // 5. Kiểm tra dạng Đúng - Sai (có a), b), c), d) kèm (Đ)/(S), hoặc trong PHẦN Đúng/Sai, hoặc chữ thường a) b) không trùng A. B. C. D.)
+      const dsMatchesAny = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/gi)];
+      const dsMatchesLower = [...mainContent.matchAll(/(?:^|\n)\s*([a-d])\)[.:\s]*([\s\S]*?)(?=(?:\n\s*[a-d]\))|\n\s*(?:Đáp\s*án|Lời\s*giải)|$)/g)];
+      const hasUpperABCD = /(?:^|\n)\s*[*]?\s*[A-D]\s*[.:)]\s+/.test(mainContent);
+      const hasDSInlineMarkers = dsMatchesAny.some(m => /\((?:Đ|S|Đúng|Sai)\)/i.test(m[0]));
+      const hasDSAnsPattern = Boolean(explicitAns && /^[ĐDS\s,;\/\-|]+$/i.test(explicitAns));
+      const hasDSFormat =
+        (dsMatchesAny.length >= 2 && (hasDSInlineMarkers || secHint === 'dung_sai' || hasDSAnsPattern)) ||
+        (dsMatchesLower.length >= 2 && !hasUpperABCD);
 
       if (hasDSFormat) {
-        const qTextMatch = mainContent.match(/^(?:(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[a-d]\))/i);
+        const usedMatches = dsMatchesLower.length >= 2 ? dsMatchesLower : dsMatchesAny;
+        const qTextMatch = mainContent.match(/^(?:(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+|\d{1,3})\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[a-d]\))/i);
         const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
-        const items = dsMatches.slice(0, 4).map(m => {
+        const ansTokens = explicitAns ? explicitAns.split(/[\s,;\/\-|]+/).map(t => t.trim().toUpperCase()).filter(Boolean) : [];
+        const items = usedMatches.slice(0, 4).map((m, mIdx) => {
           let itText = m[2].trim();
-          let isCorrect = true;
+          let isCorrect = mIdx % 2 === 0;
           if (/\((?:S|Sai)\)/i.test(itText)) {
             isCorrect = false;
             itText = itText.replace(/\((?:S|Sai)\)/i, '').trim();
           } else if (/\((?:Đ|Đúng)\)/i.test(itText)) {
             isCorrect = true;
             itText = itText.replace(/\((?:Đ|Đúng)\)/i, '').trim();
+          } else if (ansTokens[mIdx]) {
+            isCorrect = (ansTokens[mIdx] === 'Đ' || ansTokens[mIdx] === 'D' || ansTokens[mIdx] === 'ĐÚNG' || ansTokens[mIdx] === 'TRUE');
           }
           return { text: itText, isCorrect };
         });
@@ -5545,7 +5713,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       // 6. Kiểm tra dạng Trắc nghiệm nhiều lựa chọn (A., B., C., D. hoặc *A., *B.)
       const optMatches = [...mainContent.matchAll(/(?:^|\n)\s*([*]?)\s*([A-D])\s*[.:)]\s*([^\n]+)/g)];
       if (optMatches.length >= 2) {
-        const qTextMatch = mainContent.match(/^(?:(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[*]?\s*[A-D]\s*[.:)])/i);
+        const qTextMatch = mainContent.match(/^(?:(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question|Q)\s*\d+|\d{1,3})\s*[:.)]?\s*)?([\s\S]*?)(?=\n\s*[*]?\s*[A-D]\s*[.:)])/i);
         const questionText = (qTextMatch ? qTextMatch[1] : mainContent.split('\n')[0]).trim();
 
         const options = [];
@@ -5588,12 +5756,11 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       // 7. Kiểm tra dạng Trả lời ngắn hoặc Tự luận
       const lines = mainContent.split('\n').map(l => l.trim()).filter(l => l);
       let questionText = lines[0] || '';
-      questionText = questionText.replace(/^(?:Câu|Bài|Question)\s*\d+\s*[:.)]?\s*/i, '').trim();
-      if (lines.length > 1 && !explicitAns) {
+      if (lines.length > 1) {
         questionText += '\n' + lines.slice(1).join('\n');
       }
 
-      if (explicitAns) {
+      if (explicitAns || secHint === 'tra_loi_ngan') {
         parsedList.push({
           id: 'q_import_' + Date.now() + '_' + idx,
           subjectId: defaultSubjectId,
@@ -5602,8 +5769,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           difficulty,
           score: 0.5,
           questionText: cleanQText(questionText),
-          correctAnswer: explicitAns,
-          correctAnswerText: explicitAns,
+          correctAnswer: explicitAns || '',
+          correctAnswerText: explicitAns || '',
           explanation,
           checked: true
         });
@@ -5629,13 +5796,24 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     if (!Array.isArray(rows) || rows.length === 0) return [];
     const parsedList = [];
 
+    const pickCol = (row, candidates) => {
+      const entries = Object.entries(row || {});
+      for (const cand of candidates) {
+        if (row[cand] !== undefined && row[cand] !== '') return row[cand];
+        const lowerCand = cand.toLowerCase();
+        const found = entries.find(([k]) => String(k).trim().toLowerCase() === lowerCand);
+        if (found && found[1] !== undefined && found[1] !== '') return found[1];
+      }
+      return '';
+    };
+
     rows.forEach((row, idx) => {
-      const qText = row['Nội dung câu hỏi'] || row['Câu hỏi'] || row['Nội dung'] || row['Question'] || row['noi_dung'] || '';
+      const qText = pickCol(row, ['Nội dung câu hỏi', 'Câu hỏi', 'Nội dung', 'Nội dung câu', 'Đề bài', 'Question', 'noi_dung']);
       if (!qText || String(qText).trim() === '') return;
 
       // Khối
       let grade = defaultGrade;
-      const rawGrade = row['Khối'] || row['Lớp'] || row['Grade'] || row['khoi'];
+      const rawGrade = pickCol(row, ['Khối', 'Lớp', 'Grade', 'khoi']);
       if (rawGrade) {
         const gMatch = String(rawGrade).match(/([6-9])/);
         if (gMatch) grade = parseInt(gMatch[1], 10);
@@ -5643,25 +5821,25 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       // Mức độ
       let difficulty = 'nhan_biet';
-      const rawDiff = String(row['Mức độ'] || row['Độ khó'] || row['muc_do'] || '').toLowerCase();
+      const rawDiff = String(pickCol(row, ['Mức độ', 'Độ khó', 'muc_do'])).toLowerCase();
       if (rawDiff.includes('thông hiểu') || rawDiff.includes('hiểu') || rawDiff === 'thong_hieu') difficulty = 'thong_hieu';
       else if (rawDiff.includes('vận dụng cao') || rawDiff === 'van_dung_cao') difficulty = 'van_dung_cao';
       else if (rawDiff.includes('vận dụng') || rawDiff === 'van_dung') difficulty = 'van_dung';
 
       // Loại câu hỏi
-      const rawType = String(row['Loại câu hỏi'] || row['Loại'] || row['Dạng'] || row['type'] || '').toLowerCase();
+      const rawType = String(pickCol(row, ['Loại câu hỏi', 'Loại', 'Dạng', 'type'])).toLowerCase();
       let type = 'trac_nghiem';
       if (rawType.includes('đúng sai') || rawType.includes('dung_sai')) type = 'dung_sai';
       else if (rawType.includes('ngắn') || rawType.includes('tra_loi_ngan')) type = 'tra_loi_ngan';
       else if (rawType.includes('tự luận') || rawType.includes('tu_luan')) type = 'tu_luan';
 
-      const optA = row['Đáp án A'] || row['A'] || '';
-      const optB = row['Đáp án B'] || row['B'] || '';
-      const optC = row['Đáp án C'] || row['C'] || '';
-      const optD = row['Đáp án D'] || row['D'] || '';
+      const optA = pickCol(row, ['Đáp án A', 'A', 'Lựa chọn A']);
+      const optB = pickCol(row, ['Đáp án B', 'B', 'Lựa chọn B']);
+      const optC = pickCol(row, ['Đáp án C', 'C', 'Lựa chọn C']);
+      const optD = pickCol(row, ['Đáp án D', 'D', 'Lựa chọn D']);
 
-      const rawCorrect = String(row['Đáp án đúng'] || row['Đáp án'] || row['Correct'] || row['dap_an_dung'] || '').trim();
-      const explanation = String(row['Lời giải'] || row['Hướng dẫn giải'] || row['Giải thích'] || row['Gợi ý'] || row['loi_giai'] || '').trim();
+      const rawCorrect = String(pickCol(row, ['Đáp án đúng', 'Đáp án', 'Correct', 'dap_an_dung'])).trim();
+      const explanation = String(pickCol(row, ['Lời giải', 'Hướng dẫn giải', 'Giải thích', 'Gợi ý', 'loi_giai'])).trim();
 
       if (type === 'dung_sai') {
         let subItems = [
@@ -21367,8 +21545,11 @@ render_ai_geometry(dom) {
           <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1rem; background:#f0fdf4; padding:1rem; border-radius:12px; border:1.5px solid #bbf7d0;">
             <div>
               <label style="font-weight: 500; font-size:0.83rem; color:#166534; display:block; margin-bottom:0.3rem;">🎲 Số câu rút ngẫu nhiên:</label>
-              <input type="number" id="rand-q-count" min="1" max="${Math.max(questions.length, 50)}" value="${Math.min(questions.length || 10, 10)}" required style="width:100%; padding:0.55rem; border-radius:8px; border:1.5px solid #86efac; font-weight: 500; font-size:1rem; color:#166534;">
-              <small style="color:#15803d; font-size:0.75rem;">Hiện có ${questions.length} câu trong ngân hàng</small>
+              <div style="display:flex; gap:0.4rem; align-items:center;">
+                <input type="number" id="rand-q-count" min="1" max="${Math.max(questions.length, 500)}" value="${Math.min(questions.length || 10, 10)}" required style="flex:1; padding:0.55rem; border-radius:8px; border:1.5px solid #86efac; font-weight: 600; font-size:1rem; color:#166534;">
+                <button type="button" id="btn-rand-qbank-all" style="padding:0.55rem 0.65rem; border-radius:8px; border:1.5px solid #86efac; background:#dcfce7; color:#15803d; font-weight:700; font-size:0.78rem; cursor:pointer; white-space:nowrap;" title="Đặt bằng toàn bộ số câu khớp bộ lọc">Lấy tất cả (${questions.length})</button>
+              </div>
+              <small id="rand-qbank-pool-info" style="color:#15803d; font-size:0.75rem; display:block; margin-top:0.25rem;">Hiện có ${questions.length} câu trong ngân hàng</small>
             </div>
 
             <div>
@@ -21532,22 +21713,7 @@ render_ai_geometry(dom) {
       }
     };
 
-    modal.querySelector('#form-rand-qbank').onsubmit = (e) => {
-      e.preventDefault();
-      const title = modal.querySelector('#rand-asm-title').value.trim();
-      const count = parseInt(modal.querySelector('#rand-q-count').value, 10) || 5;
-      const timeLimit = parseInt(modal.querySelector('#rand-time-limit').value, 10) || 0;
-      const maxAttempts = parseInt(modal.querySelector('#rand-max-attempts').value, 10) || 99;
-      const mode = modal.querySelector('#rand-asm-mode').value;
-      const enableAI = modal.querySelector('#rand-enable-ai').checked;
-      const enableNLS = modal.querySelector('#rand-enable-nls').checked;
-
-      const enableCamera = modal.querySelector('#rand-enable-camera') ? modal.querySelector('#rand-enable-camera').checked : true;
-      const enableMic = modal.querySelector('#rand-enable-mic') ? modal.querySelector('#rand-enable-mic').checked : true;
-      const openTime  = modal.querySelector('#rand-open-time')?.value  || null;
-      const closeTime = modal.querySelector('#rand-close-time')?.value || null;
-
-      // Read interactive checkbox card selections
+    const computeBankPool = () => {
       const isGradeAll = modal.querySelector('#chk-grade-all') ? modal.querySelector('#chk-grade-all').checked : true;
       const checkedGrades = Array.from(modal.querySelectorAll('.chk-grade-item:checked')).map(c => c.value);
 
@@ -21566,18 +21732,59 @@ render_ai_geometry(dom) {
       const isDiffAll = modal.querySelector('#chk-diff-all') ? modal.querySelector('#chk-diff-all').checked : true;
       const checkedDiffs = Array.from(modal.querySelectorAll('.chk-diff-item:checked')).map(c => c.value);
 
-      // Filter available questions in Question Bank based on multi-select checkboxes
       const allQs = (typeof db !== 'undefined' && db.getQuestions) ? db.getQuestions() : [];
-      let pool = allQs.filter(q => !q.subjectId || q.subjectId === subjectId);
-
-      pool = pool.filter(q => {
-        if (!isGradeAll && checkedGrades.length > 0 && q.grade && !checkedGrades.includes(String(q.grade))) return false;
-        if (!isChapAll && checkedChapters.length > 0 && q.chapterId && !checkedChapters.includes(String(q.chapterId))) return false;
-        if (!isLesAll && checkedLessons.length > 0 && q.lessonId && !checkedLessons.includes(String(q.lessonId))) return false;
-        if (!isQTypeAll && checkedQTypes.length > 0 && q.type && !checkedQTypes.includes(q.type)) return false;
-        if (!isDiffAll && checkedDiffs.length > 0 && q.difficulty && !checkedDiffs.includes(q.difficulty)) return false;
+      const baseQs = allQs.filter(q => !q.subjectId || q.subjectId === subjectId);
+      const pool = baseQs.filter(q => {
+        if (!isGradeAll && q.grade && !checkedGrades.includes(String(q.grade))) return false;
+        if (!isChapAll && q.chapterId && !checkedChapters.includes(String(q.chapterId))) return false;
+        if (!isLesAll && q.lessonId && !checkedLessons.includes(String(q.lessonId))) return false;
+        if (!isQTypeAll && q.type && !checkedQTypes.includes(q.type)) return false;
+        if (!isDiffAll && q.difficulty && !checkedDiffs.includes(q.difficulty)) return false;
         return true;
       });
+      return { pool, totalBank: baseQs.length, checkedGrades, isClassAll, checkedClasses };
+    };
+
+    const qCountBankInput = modal.querySelector('#rand-q-count');
+    const qBankPoolInfo = modal.querySelector('#rand-qbank-pool-info');
+    const btnBankAll = modal.querySelector('#btn-rand-qbank-all');
+    const refreshBankPoolUI = () => {
+      const { pool, totalBank } = computeBankPool();
+      if (qCountBankInput) qCountBankInput.max = String(Math.max(pool.length, totalBank, 500));
+      if (btnBankAll) btnBankAll.textContent = `Lấy tất cả (${pool.length})`;
+      if (qBankPoolInfo) qBankPoolInfo.textContent = `Khớp bộ lọc: ${pool.length} / ${totalBank} câu trong ngân hàng`;
+    };
+    modal.addEventListener('change', (e) => {
+      if (e.target && e.target.matches('input[type="checkbox"]')) refreshBankPoolUI();
+    });
+    if (btnBankAll && qCountBankInput) {
+      btnBankAll.onclick = () => {
+        const { pool } = computeBankPool();
+        qCountBankInput.value = String(Math.max(1, pool.length));
+      };
+    }
+    refreshBankPoolUI();
+
+    modal.querySelector('#form-rand-qbank').onsubmit = (e) => {
+      e.preventDefault();
+      const title = modal.querySelector('#rand-asm-title').value.trim();
+      const count = parseInt(modal.querySelector('#rand-q-count').value, 10);
+      if (!Number.isFinite(count) || count < 1) {
+        this.showToast('⚠️ Vui lòng nhập số lượng câu hỏi hợp lệ (>= 1)!', 'warning');
+        return;
+      }
+      const timeLimit = parseInt(modal.querySelector('#rand-time-limit').value, 10) || 0;
+      const maxAttempts = parseInt(modal.querySelector('#rand-max-attempts').value, 10) || 99;
+      const mode = modal.querySelector('#rand-asm-mode').value;
+      const enableAI = modal.querySelector('#rand-enable-ai').checked;
+      const enableNLS = modal.querySelector('#rand-enable-nls').checked;
+
+      const enableCamera = modal.querySelector('#rand-enable-camera') ? modal.querySelector('#rand-enable-camera').checked : true;
+      const enableMic = modal.querySelector('#rand-enable-mic') ? modal.querySelector('#rand-enable-mic').checked : true;
+      const openTime  = modal.querySelector('#rand-open-time')?.value  || null;
+      const closeTime = modal.querySelector('#rand-close-time')?.value || null;
+
+      const { pool, checkedGrades, checkedClasses } = computeBankPool();
 
       const selectedGradeStr = checkedGrades.length > 0 ? checkedGrades.join(',') : 'Toàn trường';
       const selectedClassId = checkedClasses.length > 0 ? checkedClasses[0] : (classes[0] ? classes[0].id : 'all');
@@ -21587,9 +21794,14 @@ render_ai_geometry(dom) {
         return;
       }
 
-      // Shuffle pool randomly and pick count questions
-      const shuffled = [...pool].sort(() => 0.5 - Math.random());
-      const selectedQuestions = shuffled.slice(0, Math.min(count, pool.length));
+      if (pool.length < count) {
+        this.showToast(`⚠️ Bộ lọc hiện chỉ có ${pool.length} câu (bạn đặt ${count} câu) — hệ thống sẽ lấy đủ ${pool.length} câu hiện có!`, 'warning');
+      }
+
+      // Shuffle pool with Fisher-Yates (or keep all if count >= pool.length)
+      const selectedQuestions = count >= pool.length
+        ? [...pool]
+        : this._shuffleQuestionsPool(pool).slice(0, count);
 
       const isQuizizzMode = (this.currentExamSubTab === 'quizizz');
       if (this.currentExamTab === 'tx' || !this.currentExamTab) {
@@ -21773,7 +21985,11 @@ render_ai_geometry(dom) {
             </div>
             <div>
               <label style="font-weight: 500; font-size:0.83rem; color:#0369a1; display:block; margin-bottom:0.3rem;">🎲 Số câu rút ngẫu nhiên từ tệp:</label>
-              <input type="number" id="rand-file-q-count" min="1" max="100" value="10" required style="width:100%; padding:0.55rem; border-radius:8px; border:1.5px solid #7dd3fc; font-weight: 500; font-size:1rem; color:#0369a1;">
+              <div style="display:flex; gap:0.4rem; align-items:center;">
+                <input type="number" id="rand-file-q-count" min="1" max="1000" value="10" required style="flex:1; padding:0.55rem; border-radius:8px; border:1.5px solid #7dd3fc; font-weight: 600; font-size:1rem; color:#0369a1;">
+                <button type="button" id="btn-rand-file-all" style="padding:0.55rem 0.65rem; border-radius:8px; border:1.5px solid #7dd3fc; background:#e0f2fe; color:#0369a1; font-weight:700; font-size:0.78rem; cursor:pointer; white-space:nowrap;" title="Đặt bằng toàn bộ số câu đọc được trong tệp">Lấy tất cả</button>
+              </div>
+              <small id="rand-file-pool-info" style="color:#0369a1; font-size:0.74rem; display:block; margin-top:0.25rem;">Sau khi chọn tệp, hệ thống tự cập nhật tổng số câu trong tệp</small>
             </div>
 
             <div>
@@ -21871,7 +22087,55 @@ render_ai_geometry(dom) {
     const fileInp = modal.querySelector('#file-input-questions');
     const triggerBtn = modal.querySelector('#btn-trigger-file');
     const statusDiv = modal.querySelector('#file-status-info');
+    const fileQCountInput = modal.querySelector('#rand-file-q-count');
+    const btnRandFileAll = modal.querySelector('#btn-rand-file-all');
+    const filePoolInfo = modal.querySelector('#rand-file-pool-info');
     let lastFileError = '';
+    let userEditedFileQCount = false;
+
+    const getMatchingFileQuestions = () => {
+      const checkedTypes = [...modal.querySelectorAll('.file-qtype-chk:checked')].map(c => c.value);
+      return checkedTypes.length > 0
+        ? parsedQuestionsFromFile.filter(q => checkedTypes.includes(q.type || 'trac_nghiem'))
+        : parsedQuestionsFromFile;
+    };
+
+    const syncFileCountUI = (forceSetValue = false) => {
+      const totalParsed = parsedQuestionsFromFile.length;
+      const checkedTypes = [...modal.querySelectorAll('.file-qtype-chk:checked')].map(c => c.value);
+      const matched = checkedTypes.length > 0
+        ? parsedQuestionsFromFile.filter(q => checkedTypes.includes(q.type || 'trac_nghiem'))
+        : [];
+      if (fileQCountInput) {
+        fileQCountInput.max = String(Math.max(1000, totalParsed));
+        if ((forceSetValue || !userEditedFileQCount) && totalParsed > 0) {
+          fileQCountInput.value = String(Math.max(1, matched.length || totalParsed));
+        }
+      }
+      if (btnRandFileAll) {
+        btnRandFileAll.textContent = totalParsed > 0 ? `Lấy tất cả (${matched.length})` : 'Lấy tất cả';
+      }
+      if (filePoolInfo) {
+        filePoolInfo.textContent = totalParsed > 0
+          ? `Tệp có ${totalParsed} câu • Khớp dạng đang chọn: ${matched.length} câu`
+          : 'Sau khi chọn tệp, hệ thống tự cập nhật tổng số câu trong tệp';
+      }
+    };
+
+    if (fileQCountInput) {
+      fileQCountInput.addEventListener('input', () => { userEditedFileQCount = true; });
+    }
+    if (btnRandFileAll && fileQCountInput) {
+      btnRandFileAll.onclick = () => {
+        userEditedFileQCount = false;
+        if (parsedQuestionsFromFile.length > 0) {
+          syncFileCountUI(true);
+        }
+      };
+    }
+    modal.querySelectorAll('.file-qtype-chk').forEach(chk => {
+      chk.addEventListener('change', () => syncFileCountUI(false));
+    });
 
     triggerBtn.onclick = () => fileInp.click();
 
@@ -21881,6 +22145,7 @@ render_ai_geometry(dom) {
 
       lastFileError = '';
       parsedQuestionsFromFile = [];
+      syncFileCountUI(false);
       statusDiv.innerHTML = `<span style="color:#0284c7;font-weight:600;">⏳ Đang giải mã và tách câu hỏi chuẩn Unicode từ tệp "${file.name}"...</span>`;
 
       try {
@@ -21894,6 +22159,7 @@ render_ai_geometry(dom) {
           statusDiv.innerHTML = `<div style="color:#dc2626;font-weight:600;text-align:left;background:#fef2f2;border:1px solid #fecaca;padding:0.65rem 0.8rem;border-radius:10px;">
             ⚠️ ${lastFileError}
           </div>`;
+          syncFileCountUI(false);
           return;
         }
 
@@ -21909,6 +22175,7 @@ render_ai_geometry(dom) {
         ].filter(Boolean).join(' • ');
         const q1Sample = String(extracted[0].questionText || '').replace(/</g, '&lt;').slice(0, 110);
 
+        syncFileCountUI(false);
         statusDiv.innerHTML = `
           <div style="text-align:left;background:#f0fdf4;border:1px solid #86efac;padding:0.65rem 0.85rem;border-radius:10px;color:#166534;">
             <div>✅ Đã đọc chuẩn Unicode <strong>${extracted.length} câu hỏi</strong> từ "<strong>${file.name}</strong>" ${parts ? `(${parts})` : ''}</div>
@@ -21920,6 +22187,7 @@ render_ai_geometry(dom) {
       } catch (err) {
         parsedQuestionsFromFile = [];
         lastFileError = err.message || 'Không thể đọc tệp đã chọn.';
+        syncFileCountUI(false);
         statusDiv.innerHTML = `<div style="color:#b91c1c;font-weight:600;text-align:left;background:#fef2f2;border:1px solid #fca5a5;padding:0.7rem 0.85rem;border-radius:10px;line-height:1.45;">
           ❌ <strong>Lỗi đọc tệp "${file.name}":</strong> ${lastFileError}
         </div>`;
@@ -21932,7 +22200,11 @@ render_ai_geometry(dom) {
       const title = modal.querySelector('#rand-file-asm-title').value.trim();
       const grade = modal.querySelector('#rand-file-grade').value;
       const classId = modal.querySelector('#rand-file-class').value;
-      const count = parseInt(modal.querySelector('#rand-file-q-count').value, 10) || 5;
+      const count = parseInt(modal.querySelector('#rand-file-q-count').value, 10);
+      if (!Number.isFinite(count) || count < 1) {
+        this.showToast('⚠️ Vui lòng nhập số câu cần rút hợp lệ (>= 1)!', 'warning');
+        return;
+      }
       const _rawTimeLimit = parseInt(modal.querySelector('#rand-file-time-limit').value, 10);
       const timeLimit = isNaN(_rawTimeLimit) ? 0 : _rawTimeLimit;
       const _rawMaxAtt = parseInt(modal.querySelector('#rand-file-max-attempts').value, 10);
@@ -21952,17 +22224,24 @@ render_ai_geometry(dom) {
       }
 
       const checkedTypes = [...modal.querySelectorAll('.file-qtype-chk:checked')].map(c => c.value);
-      let selectedQuestions = checkedTypes.length > 0
-        ? parsedQuestionsFromFile.filter(q => checkedTypes.includes(q.type || 'trac_nghiem'))
-        : parsedQuestionsFromFile;
+      if (checkedTypes.length === 0) {
+        this.showToast('⚠️ Vui lòng tích chọn ít nhất 1 Dạng câu hỏi cần rút!', 'warning');
+        return;
+      }
+      let selectedQuestions = getMatchingFileQuestions();
 
       if (selectedQuestions.length === 0) {
         this.showToast('⚠️ Tệp không có câu nào khớp các Dạng câu hỏi đang tích chọn! Hãy tích thêm dạng câu tương ứng.', 'warning');
         return;
       }
 
-      const shuffled = [...selectedQuestions].sort(() => 0.5 - Math.random());
-      const finalPicked = shuffled.slice(0, Math.min(count, selectedQuestions.length));
+      if (selectedQuestions.length < count) {
+        this.showToast(`⚠️ Tệp chỉ có ${selectedQuestions.length} câu khớp dạng đã chọn (bạn đặt ${count} câu) — hệ thống sẽ lấy đủ ${selectedQuestions.length} câu hiện có!`, 'warning');
+      }
+
+      const finalPicked = count >= selectedQuestions.length
+        ? [...selectedQuestions]
+        : this._shuffleQuestionsPool(selectedQuestions).slice(0, count);
 
       const subTypeEl = modal.querySelector('input[name="rand-file-exam-subtype"]:checked');
       const isQuizizzMode = subTypeEl ? (subTypeEl.value === 'quizizz') : (this.currentExamSubTab === 'quizizz');
@@ -22531,16 +22810,15 @@ render_ai_geometry(dom) {
                   <span>Ma Trận Phân Hóa Đề Thi Chuẩn GDPT 2018</span>
                 </div>
 
-                <div style="display:flex; align-items:center; gap:0.4rem;">
+                <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
                   <span style="font-size:0.85rem; font-weight:700; color:#166534;">Số lượng câu:</span>
-                  <select id="ai-exam-qcount" style="padding:0.35rem 0.75rem; border-radius:8px; border:1.5px solid #86efac; font-weight:800; color:#15803d; background:#fff; font-size:0.92rem;">
-                    <option value="5">5 câu (Đề 15 phút)</option>
-                    <option value="10" selected>10 câu (Đề 1 tiết chuẩn)</option>
-                    <option value="15">15 câu</option>
-                    <option value="20">20 câu (Đề kiểm tra chuẩn)</option>
-                    <option value="30">30 câu</option>
-                    <option value="40">40 câu (Thi học kì chuẩn)</option>
-                  </select>
+                  <input type="number" id="ai-exam-qcount" min="1" max="200" value="10" required style="width:74px; padding:0.32rem 0.55rem; border-radius:8px; border:1.5px solid #86efac; font-weight:800; color:#15803d; background:#fff; font-size:0.92rem; text-align:center;">
+                  <span style="font-size:0.8rem; color:#15803d; font-weight:600;">câu</span>
+                  <div style="display:flex; gap:0.25rem; flex-wrap:wrap;">
+                    ${[5, 10, 12, 15, 20, 30, 40].map(n => `
+                      <button type="button" class="btn-ai-qcount-preset" data-val="${n}" style="padding:0.2rem 0.5rem; border-radius:6px; border:1px solid #86efac; background:${n===10?'#15803d':'#ffffff'}; color:${n===10?'#ffffff':'#15803d'}; font-size:0.75rem; font-weight:700; cursor:pointer;">${n}</button>
+                    `).join('')}
+                  </div>
                 </div>
               </div>
 
@@ -22627,20 +22905,41 @@ render_ai_geometry(dom) {
     }
 
     // Dynamic Matrix Count Updates
-    const qCountSelect = modal.querySelector('#ai-exam-qcount');
-    const updateMatrixBadges = (total) => {
-      const nb = Math.round(total * 0.4);
+    const qCountInput = modal.querySelector('#ai-exam-qcount');
+    const syncAiPresetBtns = (total) => {
+      modal.querySelectorAll('.btn-ai-qcount-preset').forEach(b => {
+        const active = parseInt(b.getAttribute('data-val'), 10) === total;
+        b.style.background = active ? '#15803d' : '#ffffff';
+        b.style.color = active ? '#ffffff' : '#15803d';
+      });
+    };
+    const updateMatrixBadges = (rawTotal) => {
+      const total = Math.max(1, parseInt(rawTotal, 10) || 1);
+      let nb = Math.round(total * 0.4);
       const th = Math.round(total * 0.3);
       const vd = Math.round(total * 0.2);
-      const vdc = Math.max(1, total - (nb + th + vd));
+      let vdc = total - (nb + th + vd);
+      if (vdc < 0) {
+        nb = Math.max(0, nb + vdc);
+        vdc = 0;
+      }
       modal.querySelector('#badge-nb-cnt').textContent = `${nb} câu`;
       modal.querySelector('#badge-th-cnt').textContent = `${th} câu`;
       modal.querySelector('#badge-vd-cnt').textContent = `${vd} câu`;
       modal.querySelector('#badge-vdc-cnt').textContent = `${vdc} câu`;
+      syncAiPresetBtns(total);
     };
-    if (qCountSelect) {
-      qCountSelect.onchange = () => updateMatrixBadges(parseInt(qCountSelect.value, 10));
-      updateMatrixBadges(parseInt(qCountSelect.value, 10));
+    if (qCountInput) {
+      const onQCountChange = () => updateMatrixBadges(qCountInput.value);
+      qCountInput.oninput = onQCountChange;
+      qCountInput.onchange = onQCountChange;
+      modal.querySelectorAll('.btn-ai-qcount-preset').forEach(btn => {
+        btn.onclick = () => {
+          qCountInput.value = btn.getAttribute('data-val');
+          onQCountChange();
+        };
+      });
+      updateMatrixBadges(qCountInput.value);
     }
 
     // Quick teacher requirement buttons
@@ -22667,26 +22966,32 @@ render_ai_geometry(dom) {
     // =========================================================================
     // 🧠 CHUYÊN BIỆT HÓA 100% KIẾN THỨC VÀ NGÔN NGỮ THEO SGK KẾT NỐI TRI THỨC (CV 7991)
     // =========================================================================
-    const synthesizeAIQuestions = (subId, grade, topic, count, teacherPrompt) => {
+    const synthesizeAIQuestions = (subId, grade, topic, count, teacherPrompt, allowedTypes = null) => {
       const results = [];
-      const baseKey = (subId || '').toLowerCase();
       const gNum = parseInt(grade, 10) || 6;
       const cleanPrompt = (teacherPrompt || '').trim();
+      const targetTypes = (Array.isArray(allowedTypes) && allowedTypes.length > 0 && allowedTypes.length < 4)
+        ? allowedTypes : ['all'];
 
-      // Sử dụng hàm generateAIQuestionsList chuẩn hóa cao cấp
-      const rawList = this.generateAIQuestionsList(
-        subId,
-        gNum,
-        topic,
-        'all', // phối hợp các dạng câu hỏi chuẩn GDPT 2018
-        'all', // phối hợp đầy đủ 4 cấp độ
-        count,
-        null,
-        null,
-        cleanPrompt
-      );
+      let rawList = [];
+      if (targetTypes.length === 1) {
+        rawList = this.generateAIQuestionsList(
+          subId, gNum, topic, targetTypes[0], 'all', count, null, null, cleanPrompt
+        );
+      } else {
+        const baseCnt = Math.floor(count / targetTypes.length);
+        const remCnt = count % targetTypes.length;
+        targetTypes.forEach((qt, tIdx) => {
+          const need = baseCnt + (tIdx < remCnt ? 1 : 0);
+          if (need <= 0) return;
+          const chunk = this.generateAIQuestionsList(
+            subId, gNum, topic, qt, 'all', need, null, null, cleanPrompt
+          );
+          rawList.push(...chunk);
+        });
+      }
 
-      rawList.forEach((q, idx) => {
+      rawList.slice(0, count).forEach((q, idx) => {
         let score = 0.25;
         if (q.type === 'dung_sai') score = 1.0;
         else if (q.type === 'tu_luan') score = 2.0;
@@ -22737,7 +23042,11 @@ render_ai_geometry(dom) {
         }
 
         const teacherPrompt = (teacherPromptArea ? teacherPromptArea.value.trim() : '');
-        const qCount = parseInt(modal.querySelector('#ai-exam-qcount').value, 10) || 10;
+        const qCount = parseInt(modal.querySelector('#ai-exam-qcount').value, 10);
+        if (!Number.isFinite(qCount) || qCount < 1) {
+          this.showToast('Vui lòng nhập số lượng câu hợp lệ (>= 1)!', 'warning');
+          return;
+        }
         const enableProctoring = modal.querySelector('#ai-opt-proctoring').checked;
 
         // Lấy dạng câu hỏi được chọn
@@ -22747,19 +23056,8 @@ render_ai_geometry(dom) {
           return;
         }
 
-        // Sinh danh sách câu hỏi theo AI
-        let generatedQuestions = synthesizeAIQuestions(selectedSubId, selectedGrade, topic, qCount, teacherPrompt);
-        // Lọc theo dạng câu được chọn
-        if (selectedQTypes.length < 4) {
-          generatedQuestions = generatedQuestions.filter(q => selectedQTypes.includes(q.type || 'trac_nghiem'));
-          // Nếu sau lọc ít hơn yêu cầu, tạo thêm đủ số
-          if (generatedQuestions.length < qCount) {
-            const extra = synthesizeAIQuestions(selectedSubId, selectedGrade, topic, qCount * 2, teacherPrompt)
-              .filter(q => selectedQTypes.includes(q.type || 'trac_nghiem'))
-              .filter(q => !generatedQuestions.find(g => g.questionText === q.questionText));
-            generatedQuestions = [...generatedQuestions, ...extra].slice(0, qCount);
-          }
-        }
+        // Sinh danh sách câu hỏi theo AI đúng dạng và đúng đủ số lượng qCount yêu cầu
+        const generatedQuestions = synthesizeAIQuestions(selectedSubId, selectedGrade, topic, qCount, teacherPrompt, selectedQTypes);
 
         if (!generatedQuestions || generatedQuestions.length === 0) {
           alert('Không thể tạo câu hỏi, vui lòng thử lại!');

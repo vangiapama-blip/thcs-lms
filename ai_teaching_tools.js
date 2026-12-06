@@ -10238,7 +10238,7 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
     </div>
     <div>
       <label style="display:block;font-size:0.88rem;font-weight:600;color:#1e293b;margin-bottom:0.4rem;">6. Số Lượng Câu Hỏi Cần Rút:</label>
-      <input id="bank-count" type="number" min="1" max="20" value="6" class="ait-input" style="width:100%;background:#f8fafc;border:1.5px solid #cbd5e1;color:#0f172a;font-weight:600;font-size:0.95rem;border-radius:10px;padding:0.6rem 0.85rem;">
+      <input id="bank-count" type="number" min="1" max="200" value="6" class="ait-input" style="width:100%;background:#f8fafc;border:1.5px solid #cbd5e1;color:#0f172a;font-weight:600;font-size:0.95rem;border-radius:10px;padding:0.6rem 0.85rem;">
     </div>
   </div>
 
