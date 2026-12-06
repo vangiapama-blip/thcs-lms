@@ -1506,8 +1506,8 @@ class LMSApp {
     return btoa(binary);
   }
 
-  _xmlToDocxText(xmlStr) {
-    const decodeEnt = (s) => String(s || '')
+  _decodeXmlEntities(s) {
+    return String(s || '')
       .replace(/&#(\d+);/g, (_, d) => {
         const c = parseInt(d, 10);
         return Number.isFinite(c) ? String.fromCodePoint(c) : '';
@@ -1519,27 +1519,403 @@ class LMSApp {
       .replace(/&nbsp;/g, ' ')
       .replace(/&quot;/g, '"')
       .replace(/&apos;/g, "'")
+      .replace(/&#39;/g, "'")
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
       .replace(/&amp;/g, '&');
+  }
 
-    const cleanedXml = String(xmlStr || '')
-      .replace(/<w:tab\b[^>]*\/?>/gi, '\t')
-      .replace(/<w:br\b[^>]*\/?>/gi, '\n')
-      .replace(/<w:cr\b[^>]*\/?>/gi, '\n')
-      .replace(/<\/w:p>/gi, '\n')
-      .replace(/<\/w:tr>/gi, '\n')
-      .replace(/<\/w:tc>/gi, '   ')
-      .replace(/<[^>]+>/g, '');
+  _toRomanNumeralDocx(num) {
+    const n = Math.max(1, Math.min(3999, parseInt(num, 10) || 1));
+    const table = [
+      [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'],
+      [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'],
+      [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']
+    ];
+    let rem = n, out = '';
+    for (const [val, sym] of table) {
+      while (rem >= val) { out += sym; rem -= val; }
+    }
+    return out;
+  }
 
-    return decodeEnt(cleanedXml)
+  _formatDocxListValue(val, numFmt) {
+    const n = parseInt(val, 10) || 1;
+    switch (numFmt) {
+      case 'upperLetter': return String.fromCharCode(65 + ((n - 1) % 26));
+      case 'lowerLetter': return String.fromCharCode(97 + ((n - 1) % 26));
+      case 'upperRoman':  return this._toRomanNumeralDocx(n);
+      case 'lowerRoman':  return this._toRomanNumeralDocx(n).toLowerCase();
+      case 'decimal':
+      default:            return String(n);
+    }
+  }
+
+  _parseDocxLvlXml(lvlXml, defaultIlvl = '0') {
+    const ilvlM = lvlXml.match(/<w:lvl\b[^>]*w:ilvl=["'](\d+)["']/i);
+    const ilvl = ilvlM ? ilvlM[1] : String(defaultIlvl);
+    const startM = lvlXml.match(/<w:start\b[^>]*w:val=["'](\d+)["']/i);
+    const fmtM = lvlXml.match(/<w:numFmt\b[^>]*w:val=["']([^"']+)["']/i);
+    const txtM = lvlXml.match(/<w:lvlText\b[^>]*w:val=["']([^"']*)["']/i);
+    return {
+      ilvl,
+      def: {
+        start: startM ? parseInt(startM[1], 10) : 1,
+        numFmt: fmtM ? fmtM[1] : 'decimal',
+        lvlText: txtM ? this._decodeXmlEntities(txtM[1]) : `%${parseInt(ilvl, 10) + 1}.`
+      }
+    };
+  }
+
+  _parseDocxStylesXml(stylesXmlStr) {
+    const rawStyles = {};
+    if (!stylesXmlStr) return {};
+    const styleMatches = stylesXmlStr.match(/<w:style\b[\s\S]*?<\/w:style>/gi) || [];
+    for (const sXml of styleMatches) {
+      const idM = sXml.match(/<w:style\b[^>]*w:styleId=["']([^"']+)["']/i);
+      if (!idM) continue;
+      const basedOnM = sXml.match(/<w:basedOn\b[^>]*w:val=["']([^"']+)["']/i);
+      const numPrM = sXml.match(/<w:numPr\b[^>]*>([\s\S]*?)<\/w:numPr>/i);
+      let numId = null;
+      let ilvl = null;
+      if (numPrM) {
+        const nidM = numPrM[1].match(/<w:numId\b[^>]*w:val=["']([^"']+)["']/i);
+        const ilvM = numPrM[1].match(/<w:ilvl\b[^>]*w:val=["'](\d+)["']/i);
+        if (nidM) numId = nidM[1];
+        if (ilvM) ilvl = ilvM[1];
+      }
+      rawStyles[idM[1]] = { basedOn: basedOnM ? basedOnM[1] : null, numId, ilvl };
+    }
+    const resolvedMap = {};
+    const resolveStyle = (sid, depth = 0) => {
+      if (!sid || depth > 10) return null;
+      if (resolvedMap[sid] !== undefined) return resolvedMap[sid];
+      const entry = rawStyles[sid];
+      if (!entry) {
+        resolvedMap[sid] = null;
+        return null;
+      }
+      const parent = entry.basedOn ? resolveStyle(entry.basedOn, depth + 1) : null;
+      const numId = entry.numId !== null ? entry.numId : (parent ? parent.numId : null);
+      const ilvl = entry.ilvl !== null ? entry.ilvl : (parent ? parent.ilvl : '0');
+      const out = numId ? { numId, ilvl: ilvl || '0' } : null;
+      resolvedMap[sid] = out;
+      return out;
+    };
+    for (const sid of Object.keys(rawStyles)) resolveStyle(sid);
+    return resolvedMap;
+  }
+
+  _parseDocxNumberingXml(numberingXmlStr) {
+    const abstractMap = {};
+    const numMap = {};
+    if (!numberingXmlStr) return { abstractMap, numMap };
+
+    const absMatches = numberingXmlStr.match(/<w:abstractNum\b[\s\S]*?<\/w:abstractNum>/gi) || [];
+    for (const absXml of absMatches) {
+      const idM = absXml.match(/<w:abstractNum\b[^>]*w:abstractNumId=["']([^"']+)["']/i);
+      if (!idM) continue;
+      const lvls = {};
+      const lvlMatches = absXml.match(/<w:lvl\b[\s\S]*?<\/w:lvl>/gi) || [];
+      for (const lvlXml of lvlMatches) {
+        const parsed = this._parseDocxLvlXml(lvlXml, '0');
+        lvls[parsed.ilvl] = parsed.def;
+      }
+      abstractMap[idM[1]] = lvls;
+    }
+
+    const numMatches = numberingXmlStr.match(/<w:num\b[\s\S]*?<\/w:num>/gi) || [];
+    for (const nXml of numMatches) {
+      const nidM = nXml.match(/<w:num\b[^>]*w:numId=["']([^"']+)["']/i);
+      const aidM = nXml.match(/<w:abstractNumId\b[^>]*w:val=["']([^"']+)["']/i);
+      if (!nidM || !aidM) continue;
+      const overrides = {};
+      const lvlOverrides = {};
+      const ovMatches = nXml.match(/<w:lvlOverride\b[\s\S]*?<\/w:lvlOverride>/gi) || [];
+      for (const ovXml of ovMatches) {
+        const ilvlM = ovXml.match(/<w:lvlOverride\b[^>]*w:ilvl=["'](\d+)["']/i);
+        if (!ilvlM) continue;
+        const stM = ovXml.match(/<w:startOverride\b[^>]*w:val=["'](\d+)["']/i);
+        if (stM) overrides[ilvlM[1]] = parseInt(stM[1], 10);
+        const ovLvlM = ovXml.match(/<w:lvl\b[\s\S]*?<\/w:lvl>/i);
+        if (ovLvlM) lvlOverrides[ilvlM[1]] = this._parseDocxLvlXml(ovLvlM[0], ilvlM[1]).def;
+      }
+      numMap[nidM[1]] = { abstractNumId: aidM[1], overrides, lvlOverrides };
+    }
+    return { abstractMap, numMap };
+  }
+
+  _xmlToDocxText(docXmlStr, numberingXmlStr = '', stylesXmlStr = '') {
+    const srcXml = String(docXmlStr || '');
+    if (!srcXml) return '';
+
+    const { abstractMap, numMap } = this._parseDocxNumberingXml(numberingXmlStr);
+    const styleNumMap = this._parseDocxStylesXml(stylesXmlStr);
+    const counters = {};
+
+    const nextPrefixForNumPr = (numId, ilvl) => {
+      if (!numId || numId === '0') return '';
+      const numDef = numMap[numId];
+      if (!numDef) return '';
+      const abs = abstractMap[numDef.abstractNumId] || {};
+      const ilvlKey = String(ilvl || '0');
+      const lvlDef = (numDef.lvlOverrides && numDef.lvlOverrides[ilvlKey]) || abs[ilvlKey];
+      if (!lvlDef || lvlDef.numFmt === 'bullet' || lvlDef.numFmt === 'none') return '';
+
+      if (!counters[numId]) counters[numId] = {};
+      const lvlNum = parseInt(ilvlKey, 10) || 0;
+      const startVal = (numDef.overrides[ilvlKey] !== undefined) ? numDef.overrides[ilvlKey] : lvlDef.start;
+      counters[numId][lvlNum] = (counters[numId][lvlNum] === undefined) ? startVal : (counters[numId][lvlNum] + 1);
+      for (let k = lvlNum + 1; k < 9; k++) delete counters[numId][k];
+
+      const tpl = lvlDef.lvlText || `%${lvlNum + 1}.`;
+      return tpl.replace(/%([1-9])/g, (_, d) => {
+        const targetLvl = parseInt(d, 10) - 1;
+        const tKey = String(targetLvl);
+        const targetDef = (numDef.lvlOverrides && numDef.lvlOverrides[tKey]) || abs[tKey];
+        const curVal = counters[numId][targetLvl] !== undefined ? counters[numId][targetLvl] : (targetDef ? targetDef.start : 1);
+        return this._formatDocxListValue(curVal, targetDef ? targetDef.numFmt : 'decimal');
+      }).trim();
+    };
+
+    const out = [];
+    const scopeStack = [];
+    const skipStack = [];
+    const skipTagsRe = /^<(w:instrText|w:delText|w:fldData|mc:Fallback|w:pPrChange|w:rPrChange)\b(?![^>]*\/>)/i;
+    const skipCloseRe = /^<\/(w:instrText|w:delText|w:fldData|mc:Fallback|w:pPrChange|w:rPrChange)>/i;
+
+    const pushToParent = (textChunk) => {
+      if (!textChunk) return;
+      if (scopeStack.length > 0) {
+        const parent = scopeStack[scopeStack.length - 1];
+        if (parent.kind === 'p' || parent.kind === 'tc') {
+          parent.buf += textChunk;
+          return;
+        }
+      }
+      out.push(textChunk);
+    };
+
+    const appendText = (s) => {
+      if (skipStack.length > 0) return;
+      if (scopeStack.length > 0) {
+        const top = scopeStack[scopeStack.length - 1];
+        if (top.kind === 'p') {
+          if (top.pPrDepth === 0) top.buf += s;
+        } else if (top.kind === 'tc') {
+          top.buf += s;
+        }
+      } else {
+        out.push(s);
+      }
+    };
+
+    const tokRe = /<[^>]+>|[^<]+/g;
+    let m;
+    while ((m = tokRe.exec(srcXml)) !== null) {
+      const tok = m[0];
+      if (!tok.startsWith('<')) {
+        appendText(tok);
+        continue;
+      }
+
+      const openSkipM = tok.match(skipTagsRe);
+      if (openSkipM) {
+        skipStack.push(openSkipM[1].toLowerCase());
+        continue;
+      }
+      const closeSkipM = tok.match(skipCloseRe);
+      if (closeSkipM) {
+        const targetTag = closeSkipM[1].toLowerCase();
+        for (let si = skipStack.length - 1; si >= 0; si--) {
+          if (skipStack[si] === targetTag) {
+            skipStack.splice(si, skipStack.length - si);
+            break;
+          }
+        }
+        continue;
+      }
+      if (skipStack.length > 0) continue;
+
+      if (/^<w:tr\b(?![^>]*\/>)/i.test(tok)) {
+        scopeStack.push({ kind: 'tr', cells: [] });
+        continue;
+      }
+      if (/^<\/w:tr>/i.test(tok)) {
+        const trIdx = (() => {
+          for (let i = scopeStack.length - 1; i >= 0; i--) if (scopeStack[i].kind === 'tr') return i;
+          return -1;
+        })();
+        if (trIdx !== -1) {
+          const finishedTr = scopeStack.splice(trIdx, scopeStack.length - trIdx)[0];
+          const rowCells = (finishedTr.cells || []).filter(Boolean);
+          if (rowCells.length > 0) {
+            let rowStr = '';
+            if (rowCells.every(c => !c.includes('\n'))) {
+              rowStr = rowCells.join('\t');
+            } else if (rowCells.length >= 2 && !rowCells[0].includes('\n') && rowCells[0].length <= 30) {
+              rowStr = rowCells[0] + '\t' + rowCells.slice(1).join('\n');
+            } else {
+              rowStr = rowCells.join('\n');
+            }
+            pushToParent(rowStr + '\n');
+          }
+        }
+        continue;
+      }
+      if (/^<w:tc\b(?![^>]*\/>)/i.test(tok)) {
+        scopeStack.push({ kind: 'tc', buf: '' });
+        continue;
+      }
+      if (/^<\/w:tc>/i.test(tok)) {
+        const tcIdx = (() => {
+          for (let i = scopeStack.length - 1; i >= 0; i--) if (scopeStack[i].kind === 'tc') return i;
+          return -1;
+        })();
+        if (tcIdx !== -1) {
+          const finishedTc = scopeStack.splice(tcIdx, scopeStack.length - tcIdx)[0];
+          const cellText = String(finishedTc.buf || '')
+            .replace(/\r\n/g, '\n')
+            .replace(/\r/g, '\n')
+            .split('\n')
+            .map(l => l.replace(/[ \u00A0]+/g, ' ').trim())
+            .filter(Boolean)
+            .join('\n');
+          if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'tr') {
+            scopeStack[scopeStack.length - 1].cells.push(cellText);
+          } else if (cellText) {
+            pushToParent(cellText + '\t');
+          }
+        }
+        continue;
+      }
+
+      if (/^<w:p\b(?![^>]*\/>)/i.test(tok)) {
+        scopeStack.push({ kind: 'p', buf: '', prefix: '', pPrDepth: 0, pPrBuf: '' });
+        continue;
+      }
+      if (/^<\/w:p>/i.test(tok)) {
+        if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'p') {
+          const finished = scopeStack.pop();
+          const bodyText = this._decodeXmlEntities(finished.buf);
+          const trimmedBody = bodyText.trim();
+          let line = bodyText;
+          if (
+            finished.prefix &&
+            trimmedBody &&
+            !/^(?:Câu(?:\s|$)|Bài(?:\s|$)|Question(?:\s|$)|PHẦN(?:\s|$)|Phần(?:\s|$)|[A-Da-d]\s*[.):](?:\s|$)|\d{1,3}\s*[.):](?:\s|$))/i.test(trimmedBody)
+          ) {
+            line = finished.prefix + ' ' + trimmedBody;
+          }
+          pushToParent(line + '\n');
+        }
+        continue;
+      }
+
+      if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'p') {
+        const curPara = scopeStack[scopeStack.length - 1];
+        if (/^<w:pPr\b(?![^>]*\/>)/i.test(tok)) {
+          curPara.pPrDepth += 1;
+          continue;
+        }
+        if (/^<\/w:pPr>/i.test(tok)) {
+          if (curPara.pPrDepth > 0) curPara.pPrDepth -= 1;
+          if (curPara.pPrDepth === 0 && curPara.pPrBuf) {
+            const pStyleM = curPara.pPrBuf.match(/<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i);
+            const styleInfo = pStyleM ? styleNumMap[pStyleM[1]] : null;
+            const numPrM = curPara.pPrBuf.match(/<w:numPr\b[^>]*>([\s\S]*?)<\/w:numPr>/i);
+            let numId = null;
+            let ilvl = null;
+            if (numPrM) {
+              const nidM = numPrM[1].match(/<w:numId\b[^>]*w:val=["']([^"']+)["']/i);
+              const ilvM = numPrM[1].match(/<w:ilvl\b[^>]*w:val=["'](\d+)["']/i);
+              if (nidM) numId = nidM[1];
+              if (ilvM) ilvl = ilvM[1];
+            }
+            if (numId !== '0') {
+              const effNumId = numId || (styleInfo ? styleInfo.numId : null);
+              const effIlvl = ilvl !== null ? ilvl : (numId ? '0' : (styleInfo ? styleInfo.ilvl : '0'));
+              if (effNumId) {
+                curPara.prefix = nextPrefixForNumPr(effNumId, effIlvl);
+              }
+            }
+            curPara.pPrBuf = '';
+          }
+          continue;
+        }
+        if (curPara.pPrDepth > 0) {
+          curPara.pPrBuf += tok;
+          continue;
+        }
+      }
+
+      if (/^<w:tab\b/i.test(tok)) appendText('\t');
+      else if (/^<w:noBreakHyphen\b/i.test(tok)) appendText('-');
+      else if (/^<(?:w:br|w:cr)\b/i.test(tok)) appendText('\n');
+    }
+
+    return out.join('')
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n')
       .split('\n')
-      .map(l => l.replace(/[ \t]+/g, ' ').trim())
+      .map(l => l.replace(/[ \u00A0]+/g, ' ').replace(/ *\t+ */g, '   ').trim())
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+  }
+
+  async _readZipEntriesBrowserAsync(arrayBuffer, wantedLowerNamesSet) {
+    if (!arrayBuffer || arrayBuffer.byteLength < 22) return null;
+    const uint8 = new Uint8Array(arrayBuffer);
+    const view = new DataView(uint8.buffer, uint8.byteOffset, uint8.byteLength);
+    const searchStart = Math.max(0, uint8.length - 65560);
+    let eocdOffset = -1;
+    for (let i = uint8.length - 22; i >= searchStart; i--) {
+      if (view.getUint32(i, true) === 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset === -1) return null;
+
+    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    const cdOffset = view.getUint32(eocdOffset + 16, true);
+    const utf8Dec = new TextDecoder('utf-8');
+    const names = [];
+    const entries = {};
+
+    let ptr = cdOffset;
+    for (let i = 0; i < totalEntries && ptr + 46 <= uint8.length; i++) {
+      if (view.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = view.getUint16(ptr + 10, true);
+      const compSize = view.getUint32(ptr + 20, true);
+      const nameLen = view.getUint16(ptr + 28, true);
+      const extraLen = view.getUint16(ptr + 30, true);
+      const commentLen = view.getUint16(ptr + 32, true);
+      const localHeaderOffset = view.getUint32(ptr + 42, true);
+      const entryName = utf8Dec.decode(uint8.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/');
+      names.push(entryName);
+
+      const lower = entryName.toLowerCase();
+      if (wantedLowerNamesSet.has(lower) && localHeaderOffset + 30 <= uint8.length && view.getUint32(localHeaderOffset, true) === 0x04034b50) {
+        const lhNameLen = view.getUint16(localHeaderOffset + 26, true);
+        const lhExtraLen = view.getUint16(localHeaderOffset + 28, true);
+        const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+        if (dataStart + compSize <= uint8.length) {
+          const compressedSlice = uint8.subarray(dataStart, dataStart + compSize);
+          if (method === 0) {
+            entries[lower] = utf8Dec.decode(compressedSlice);
+          } else if (method === 8 && typeof DecompressionStream !== 'undefined' && typeof Blob !== 'undefined' && typeof Response !== 'undefined') {
+            try {
+              const decompStream = new Blob([compressedSlice]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+              entries[lower] = await new Response(decompStream).text();
+            } catch (e) {}
+          }
+        }
+      }
+      ptr += 46 + nameLen + extraLen + commentLen;
+    }
+    return { names, entries };
   }
 
   _htmlToNumberedText(htmlStr) {
@@ -1557,7 +1933,7 @@ class LMSApp {
     out = out
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, '\n')
-      .replace(/<\/(?:td|th)>/gi, '   ')
+      .replace(/<\/(?:td|th)>/gi, '\t')
       .replace(/<[^>]+>/g, '')
       .replace(/&nbsp;/g, ' ')
       .replace(/&quot;/g, '"')
@@ -1568,7 +1944,7 @@ class LMSApp {
       .replace(/&amp;/g, '&');
     return out
       .split('\n')
-      .map(l => l.replace(/[ \t]+/g, ' ').trim())
+      .map(l => l.replace(/[ \u00A0]+/g, ' ').replace(/ *\t+ */g, '   ').trim())
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
@@ -1576,8 +1952,9 @@ class LMSApp {
 
   async _extractDocxTextWithFallbacks(arrayBuffer, fileName = 'file.docx') {
     const isFileProto = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+    let staleServerText = '';
 
-    // 1. Offline local Node server extractor FIRST (built-in zlib: preserves word/numbering.xml auto-numbers, tables, textboxes, and OMML math!)
+    // 1. Offline local Node server extractor v3+ FIRST (preserves word/numbering.xml, word/styles.xml, tables, textboxes, and OMML math)
     if (typeof fetch !== 'undefined' && !isFileProto) {
       try {
         const resp = await fetch('/api/extract-exam-file', {
@@ -1587,7 +1964,11 @@ class LMSApp {
         });
         const json = await resp.json().catch(() => null);
         if (resp.ok && json && json.success && json.text) {
-          return json.text;
+          if (Number(json.extractorVersion) >= 3) {
+            return json.text;
+          }
+          // Old server still running in memory without extractorVersion >= 3: keep as backup, run full browser XML+numbering+styles parser below
+          staleServerText = String(json.text || '');
         }
         if (json && json.errorCode) {
           const srvErr = new Error(json.error);
@@ -1601,21 +1982,52 @@ class LMSApp {
       }
     }
 
-    // 2. JSZip direct word/document.xml extraction (if running purely static via file://)
-    if (typeof window.JSZip !== 'undefined') {
+    // 2. Browser-native ZIP + XML + numbering.xml + styles.xml extractor (DataView + DecompressionStream, works even offline or with old server)
+    try {
+      const zipRes = await this._readZipEntriesBrowserAsync(
+        arrayBuffer,
+        new Set(['word/document.xml', 'word/numbering.xml', 'word/styles.xml'])
+      );
+      if (zipRes) {
+        const docXml = zipRes.entries['word/document.xml'];
+        if (docXml) {
+          const numXml = zipRes.entries['word/numbering.xml'] || '';
+          const stylesXml = zipRes.entries['word/styles.xml'] || '';
+          const txt = this._xmlToDocxText(docXml, numXml, stylesXml);
+          if (txt.trim().length > 0) return txt;
+        } else if (zipRes.names && zipRes.names.some(n => n.toLowerCase() === 'xl/workbook.xml')) {
+          const xlErr = new Error('Tệp này là bảng tính Excel (.xlsx), không phải Word.');
+          xlErr._fromServer = true;
+          throw xlErr;
+        }
+      }
+    } catch (zipErr) {
+      if (zipErr && zipErr._fromServer) {
+        throw zipErr;
+      }
+    }
+
+    // 3. JSZip direct word/document.xml + word/numbering.xml + word/styles.xml extraction
+    if (typeof window !== 'undefined' && typeof window.JSZip !== 'undefined') {
       try {
         const zip = await window.JSZip.loadAsync(arrayBuffer);
         const docFile = zip.file('word/document.xml') || zip.file(/word\/document\.xml/i)[0];
         if (docFile) {
-          const xmlStr = await docFile.async('text');
-          const txt = this._xmlToDocxText(xmlStr);
+          const numFile = zip.file('word/numbering.xml') || zip.file(/word\/numbering\.xml/i)[0];
+          const stylesFile = zip.file('word/styles.xml') || zip.file(/word\/styles\.xml/i)[0];
+          const [xmlStr, numStr, stylesStr] = await Promise.all([
+            docFile.async('text'),
+            numFile ? numFile.async('text') : Promise.resolve(''),
+            stylesFile ? stylesFile.async('text') : Promise.resolve('')
+          ]);
+          const txt = this._xmlToDocxText(xmlStr, numStr, stylesStr);
           if (txt.trim().length > 0) return txt;
         }
       } catch (e) {}
     }
 
-    // 3. Mammoth convertToHtml (preserves <ol><li> numbering better than extractRawText)
-    if (typeof window.mammoth !== 'undefined' && typeof window.mammoth.convertToHtml === 'function') {
+    // 4. Mammoth convertToHtml (preserves <ol><li> numbering better than extractRawText)
+    if (typeof window !== 'undefined' && typeof window.mammoth !== 'undefined' && typeof window.mammoth.convertToHtml === 'function') {
       try {
         const htmlRes = await window.mammoth.convertToHtml({ arrayBuffer });
         const txt = this._htmlToNumberedText(htmlRes && htmlRes.value);
@@ -1623,8 +2035,12 @@ class LMSApp {
       } catch (e) {}
     }
 
-    // 4. Mammoth raw text final fallback
-    if (typeof window.mammoth !== 'undefined' && typeof window.mammoth.extractRawText === 'function') {
+    if (staleServerText.trim().length > 0) {
+      return staleServerText;
+    }
+
+    // 5. Mammoth raw text final fallback
+    if (typeof window !== 'undefined' && typeof window.mammoth !== 'undefined' && typeof window.mammoth.extractRawText === 'function') {
       try {
         const res = await window.mammoth.extractRawText({ arrayBuffer });
         if (res && String(res.value || '').trim().length > 0) {
@@ -5542,8 +5958,14 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     if (footerAnsHeading && footerAnsHeading.index > text.length * 0.45) {
       const tail = footerAnsHeading[1];
       const hasFullQuestionOpts = /(?:^|\n)\s*A\s*[.:)]\s+[^\n]{4,}\n\s*B\s*[.:)]\s+/i.test(tail);
+      const hasDSQuestionOpts = /(?:^|\n)\s*[a-d]\)\s+[^\n]{4,}[\s\S]{0,200}\n\s*[b-d]\)\s+[^\n]{4,}/i.test(tail);
+      const hasNextSectionOrStem =
+        /(?:^|\n)\s*(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])\b/i.test(tail) ||
+        /(?:^|\n)\s*[IVX]+\s*[.:)]\s*(?:TỰ\s*LUẬN|ĐÚNG\s*[\/\-–]?\s*SAI|TRẮC\s*NGHIỆM|TRẢ\s*LỜI\s*NGẮN)/i.test(tail) ||
+        /(?:^|\n)\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question)\s*\d+\s*[:.)\/]\s*[^\n]{25,}/i.test(tail) ||
+        /(?:^|\n)\s*\d{1,3}\s*[.)]\s+[^\n]{30,}/.test(tail);
       const ansPairs = [...tail.matchAll(/(?:Câu\s*)?(\d{1,3})\s*[-.:)]\s*([A-D])\b/gi)];
-      if (!hasFullQuestionOpts && ansPairs.length >= 2) {
+      if (!hasFullQuestionOpts && !hasDSQuestionOpts && !hasNextSectionOrStem && ansPairs.length >= 2) {
         ansPairs.forEach(m => {
           footerAnswerMap[parseInt(m[1], 10)] = m[2].toUpperCase();
         });
@@ -5578,7 +6000,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     }
 
     const qStartLineRe = /^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+\s*(?:[:.)\/]|[-–—])?|\[(?:Câu|Bài)\s*\d+\])/i;
-    const numStartLineRe = /^\s*(?:[*•+\-]+\s*)?(\d{1,3})\s*(?:[.):]|[-–—]\s+)\s*\S/;
+    const numStartLineRe = /^\s*(?:[*•+\-]+\s*)?(\d{1,3})\s*(?:[.):]|[-–—]\s+|\s{3,})\s*\S/;
     const hasBlockContentHint = (txt) => (
       /(?:^|\n)\s*[*]?[A-D]\s*[.:)]\s+/.test(txt) ||
       /(?:^|\n)\s*[a-d]\s*[.)]\s+/.test(txt) ||
@@ -5612,23 +6034,41 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       const numMatch = line.match(numStartLineRe);
 
       let isNewQuestion = false;
-      if (qNumMatch) {
+      if (hintHere && hintHere !== currentHint && currentBuf.length > 0) {
+        isNewQuestion = true;
+        if (qNumMatch) {
+          lastQNum = parseInt(qNumMatch[1] || qNumMatch[2], 10) || (lastQNum + 1);
+        } else if (numMatch) {
+          const nVal = parseInt(numMatch[1], 10);
+          if (nVal >= 1 && nVal <= 200) lastQNum = nVal;
+        } else {
+          lastQNum += 1;
+        }
+      } else if (qNumMatch) {
         isNewQuestion = true;
         lastQNum = parseInt(qNumMatch[1] || qNumMatch[2], 10) || (lastQNum + 1);
       } else if (numMatch && !inSolutionSection) {
         const nVal = parseInt(numMatch[1], 10);
-        const lookahead = cleanedLines.slice(li, Math.min(cleanedLines.length, li + 7)).join('\n');
-        const isSectionSwitch = Boolean(hintHere && hintHere !== currentHint && nVal >= 1);
-        const isSectionEssayOrShort = Boolean(hintHere && hintHere !== 'trac_nghiem');
-        if (explicitQLineCount >= 2) {
-          if (nVal === lastQNum + 1 || isSectionSwitch || (isSectionEssayOrShort && nVal >= 1 && nVal <= 50) || (nVal > lastQNum && hasBlockContentHint(lookahead))) {
-            isNewQuestion = true;
-            lastQNum = nVal;
-          }
-        } else if (numericOnlyLineCount >= 2) {
-          if (nVal === 1 || nVal === lastQNum + 1 || isSectionSwitch || hasBlockContentHint(lookahead)) {
-            isNewQuestion = true;
-            lastQNum = nVal;
+        if (nVal >= 1 && nVal <= 200) {
+          const lookahead = cleanedLines.slice(li, Math.min(cleanedLines.length, li + 7)).join('\n');
+          const isSectionSwitch = Boolean(hintHere && hintHere !== currentHint);
+          const isSectionEssayOrShort = Boolean(hintHere && hintHere !== 'trac_nghiem');
+          const prevLine = currentBuf.length > 0 ? currentBuf[currentBuf.length - 1] : '';
+          const looksLikeInlineListItem = /(?:sau\s*đây|gồm|những\s*(?:ý|phát\s*biểu|bước|yêu\s*cầu)|như\s*sau)\s*[:.]\s*$/i.test(prevLine);
+          const hasRestartHint =
+            /(?:^|\n)\s*2\s*[.):]\s+\S/.test(lookahead) ||
+            /^\s*\d+\s*[.):]\s*(?:Em\s+hãy|Hãy|Trình\s*bày|Phân\s*tích|Nêu|Giải\s*thích|So\s*sánh|Viết|Tính|Tìm|Cho\s*biết|Vì\s*sao|Tại\s*sao|Thế\s*nào)/i.test(line);
+          const isRestartedOne = nVal === 1 && lastQNum >= 4 && !looksLikeInlineListItem && (hasBlockContentHint(lookahead) || hasRestartHint);
+          if (explicitQLineCount >= 2) {
+            if (nVal === lastQNum + 1 || isSectionSwitch || isRestartedOne || (isSectionEssayOrShort && nVal <= 50) || (nVal > lastQNum && hasBlockContentHint(lookahead))) {
+              isNewQuestion = true;
+              lastQNum = nVal;
+            }
+          } else if (numericOnlyLineCount >= 2) {
+            if (nVal === 1 || nVal === lastQNum + 1 || isSectionSwitch || hasBlockContentHint(lookahead)) {
+              isNewQuestion = true;
+              lastQNum = nVal;
+            }
           }
         }
       }
@@ -5675,16 +6115,22 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
             .replace(/\s+([*]?[B-D]\s*[.:)]\s+)/g, '\n$1');
           return prefix + splitLine;
         }
-        if (/(?:^|\s)[a-d]\)\s+/.test(line) && /\s+[b-d]\)\s+/.test(line)) {
+        if (/(?:^|\s)[*]?[a-d]\)\s+/.test(line) && /\s+[*]?[b-d]\)\s+/.test(line)) {
           const splitDs = line
-            .replace(/(\S)\s+(a\)\s+)/g, '$1\n$2')
-            .replace(/\s+([b-d]\)\s+)/g, '\n$1');
+            .replace(/(\S)\s+([*]?a\)\s+)/g, '$1\n$2')
+            .replace(/\s+([*]?[b-d]\)\s+)/g, '\n$1');
           return prefix + splitDs;
+        }
+        if (/(?:^|\s)[*]?a\.\s+/.test(line) && /\s+[*]?[b-d]\.\s+/.test(line)) {
+          const splitLowerDot = line
+            .replace(/(\S)\s+([*]?a\.\s+)/g, '$1\n$2')
+            .replace(/\s+([*]?[b-d]\.\s+)/g, '\n$1');
+          return prefix + splitLowerDot;
         }
         return full;
       });
 
-      const qNumberMatch = block.match(/^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*(\d+)|\[(?:Câu|Bài)\s*(\d+)\]|(\d{1,3})\s*(?:[.):]|[-–—]\s))/i);
+      const qNumberMatch = block.match(/^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*(\d+)|\[(?:Câu|Bài)\s*(\d+)\]|(\d{1,3})\s*(?:[.):]|[-–—]\s|\s{3,}))/i);
       const qNum = qNumberMatch ? parseInt(qNumberMatch[1] || qNumberMatch[2] || qNumberMatch[3], 10) : (idx + 1);
 
       // 1. Nhận diện Khối lớp: (Khối 6), (Lớp 7), [Khối 8]
@@ -5723,7 +6169,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           .replace(/^(?:[*•+\-–—]+\s*)?/, '')
           .replace(/^(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*\d+\s*(?:[:.)\/]|[-–—])?\s*/i, '')
           .replace(/^\[(?:Câu|Bài)\s*\d+\]\s*/i, '')
-          .replace(/^\d{1,3}\s*(?:[.):]|[-–—]\s)\s*/, '')
+          .replace(/^\d{1,3}\s*(?:[.):]|[-–—]\s|\s{3,})\s*/, '')
           .replace(/^[.:\s]+/, '')
           .replace(/\((?:Khối|Lớp)\s*[6-9][^)]*\)/gi, '')
           .replace(/\[(?:Khối|Lớp)\s*[6-9][^\]]*\]/gi, '')
@@ -22210,14 +22656,19 @@ render_ai_geometry(dom) {
       chk.addEventListener('change', () => syncFileCountUI(false));
     });
 
-    triggerBtn.onclick = () => fileInp.click();
+    triggerBtn.onclick = () => {
+      fileInp.value = '';
+      fileInp.click();
+    };
 
     fileInp.onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
 
+      const hadPreviousFile = parsedQuestionsFromFile.length > 0;
       lastFileError = '';
       parsedQuestionsFromFile = [];
+      if (hadPreviousFile) userEditedFileQCount = false;
       syncFileCountUI(false);
       statusDiv.innerHTML = `<span style="color:#0284c7;font-weight:600;">⏳ Đang giải mã và tách câu hỏi chuẩn Unicode từ tệp "${file.name}"...</span>`;
 
@@ -22254,7 +22705,7 @@ render_ai_geometry(dom) {
           const qShort = escapeHtmlSafe(qItem.questionText || '').replace(/\s+/g, ' ').slice(0, 95);
           return `<div style="padding:0.2rem 0;border-bottom:1px dashed #e2e8f0;"><strong>Câu ${qi + 1} [${tLabel}]:</strong> ${qShort}${qShort.length >= 95 ? '...' : ''}</div>`;
         }).join('');
-        const rawSnippet = escapeHtmlSafe(String(result.rawText || '').slice(0, 2500));
+        const rawSnippet = escapeHtmlSafe(String(result.rawText || '').slice(0, 8000));
 
         syncFileCountUI(false);
         statusDiv.innerHTML = `
