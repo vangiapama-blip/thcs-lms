@@ -15299,7 +15299,7 @@ render_ai_geometry(dom) {
     const exam = exams.find(e => e.id === examId);
     if (!exam) return;
 
-    const classes = db.getClasses ? db.getClasses() : [];
+    const classes = this._getSelectableClasses();
     const allStudents = db.getStudents ? db.getStudents() : [];
     const currentlyAssigned = (exam.classIds || (exam.classId ? [exam.classId] : [])).filter(Boolean);
 
@@ -15418,7 +15418,7 @@ render_ai_geometry(dom) {
   // =====================================================
   showCreateExamModal(subjectId, parentDom, editExamId) {
     const questions = db.getQuestions ? db.getQuestions() : [];
-    const classes = db.getClasses ? db.getClasses() : [];
+    const classes = this._getSelectableClasses();
     const subjects = db.getSubjects ? db.getSubjects() : [];
     const subject = subjects.find(s => s.id === subjectId) || { name: subjectId };
     const tab = this.currentExamTab || 'tx';
@@ -20684,7 +20684,7 @@ render_ai_geometry(dom) {
 
     const subjects = (typeof db !== 'undefined' && db.getSubjects) ? db.getSubjects() : [];
     const subObj = subjects.find(s => s.id === subjectId) || { name: 'Môn học' };
-    const classes = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
+    const classes = this._getSelectableClasses();
     const availableQuestions = (typeof db !== 'undefined' && db.getQuestions) ? db.getQuestions().filter(q => q.subjectId === subjectId) : [];
 
     let selectedQuestions = [];
@@ -21962,6 +21962,125 @@ render_ai_geometry(dom) {
     };
   }
 
+  /**
+   * Thu thập danh sách lớp học thực tế từ nhiều nguồn (classesList, classes, students, teachers,
+   * gradebook, exams, assignments) mà không làm thay đổi trạng thái DB gốc; tự động cung cấp
+   * danh sách lớp chuẩn theo Khối (6..9) nếu trường chưa khai báo lớp để dropdown/modal không bao giờ rỗng.
+   */
+  _getSelectableClasses(gradeFilter = null) {
+    const classMap = new Map();
+    const cleanName = (raw) => {
+      if (!raw) return '';
+      let s = (typeof raw === 'string' ? raw : (raw.name || raw.id || '')).toString().trim();
+      s = s.replace(/^Lớp\s+/i, '').trim();
+      if (!s || /^(all|none|null|undefined|-+|chưa\s*phân\s*công)$/i.test(s)) return '';
+      return s;
+    };
+    const inferGrade = (raw, cName) => {
+      const gRaw = (raw && typeof raw === 'object' && raw.grade !== undefined && raw.grade !== null) ? String(raw.grade) : '';
+      const mRaw = gRaw.match(/[6-9]/);
+      if (mRaw) return mRaw[0];
+      const mName = String(cName || '').match(/[6-9]/);
+      return mName ? mName[0] : '';
+    };
+    const pushClass = (raw, explicitGrade = '') => {
+      const cName = cleanName(raw);
+      if (!cName) return;
+      const g = explicitGrade || inferGrade(raw, cName);
+      const existing = classMap.get(cName);
+      if (!existing) {
+        classMap.set(cName, {
+          id: cName,
+          name: cName,
+          grade: g,
+          homeroomTeacher: (raw && typeof raw === 'object' && raw.homeroomTeacher) ? raw.homeroomTeacher : 'Chưa phân công'
+        });
+      } else if (!existing.grade && g) {
+        existing.grade = g;
+      }
+    };
+
+    if (typeof db !== 'undefined' && db) {
+      try { if (db.getClassesList) db.getClassesList().forEach(c => pushClass(c)); } catch(e) {}
+      try { if (db.getClasses) db.getClasses().forEach(c => pushClass(c)); } catch(e) {}
+      try { if (db.getStudents) db.getStudents().forEach(s => s && pushClass(s.classId || s.className)); } catch(e) {}
+      try {
+        if (db.getTeachers) {
+          db.getTeachers().forEach(t => {
+            if (!t) return;
+            if (t.isHomeroom) pushClass(t.isHomeroom);
+            if (Array.isArray(t.classes)) t.classes.forEach(c => pushClass(c));
+          });
+        }
+      } catch(e) {}
+      try { if (db.getGradebook) db.getGradebook().forEach(g => g && pushClass(g.classId)); } catch(e) {}
+      try {
+        if (db.getExams) {
+          db.getExams().forEach(ex => {
+            if (!ex) return;
+            if (ex.classId) pushClass(ex.classId, ex.grade ? String(ex.grade) : '');
+            if (Array.isArray(ex.classIds)) ex.classIds.forEach(c => pushClass(c, ex.grade ? String(ex.grade) : ''));
+            if (Array.isArray(ex.targetClasses)) ex.targetClasses.forEach(c => pushClass(c, ex.grade ? String(ex.grade) : ''));
+          });
+        }
+      } catch(e) {}
+      try {
+        if (db.getAssignments) {
+          db.getAssignments().forEach(a => {
+            if (!a) return;
+            if (a.classId) pushClass(a.classId, a.grade ? String(a.grade) : '');
+            if (Array.isArray(a.classIds)) a.classIds.forEach(c => pushClass(c, a.grade ? String(a.grade) : ''));
+            if (Array.isArray(a.targetClasses)) a.targetClasses.forEach(c => pushClass(c, a.grade ? String(a.grade) : ''));
+          });
+        }
+      } catch(e) {}
+    }
+
+    const sortClasses = (arr) => arr.sort((a, b) => {
+      const ga = parseInt(a.grade, 10) || 99;
+      const gb = parseInt(b.grade, 10) || 99;
+      if (ga !== gb) return ga - gb;
+      return a.name.localeCompare(b.name, 'vi', { numeric: true });
+    });
+
+    const DEFAULT_BY_GRADE = {
+      '6': ['6A1', '6A2', '6A', '6B'],
+      '7': ['7A1', '7A2', '7A', '7B'],
+      '8': ['8A1', '8A2', '8A', '8B'],
+      '9': ['9A1', '9A2', '9A', '9B']
+    };
+
+    const gFilter = (gradeFilter !== null && gradeFilter !== undefined && String(gradeFilter).trim() && String(gradeFilter) !== 'all')
+      ? (String(gradeFilter).match(/[6-9]/) ? String(gradeFilter).match(/[6-9]/)[0] : String(gradeFilter).trim())
+      : '';
+
+    const realClasses = sortClasses(Array.from(classMap.values()));
+
+    if (gFilter) {
+      const matching = realClasses.filter(c => c.grade === gFilter || c.name.startsWith(gFilter));
+      if (matching.length > 0) return matching;
+      const fallbackNames = DEFAULT_BY_GRADE[gFilter] || ['6A1', '6A2', '7A1', '7A2', '8A1', '8A2', '9A1', '9A2'];
+      const fallbackList = fallbackNames.map(cName => ({
+        id: cName,
+        name: cName,
+        grade: gFilter,
+        homeroomTeacher: 'Chưa phân công'
+      }));
+      const extraUnknown = realClasses.filter(c => !c.grade);
+      return [...fallbackList, ...extraUnknown];
+    }
+
+    if (realClasses.length > 0) return realClasses;
+
+    const allDefaults = [];
+    Object.keys(DEFAULT_BY_GRADE).forEach(g => {
+      DEFAULT_BY_GRADE[g].forEach(cName => {
+        allDefaults.push({ id: cName, name: cName, grade: g, homeroomTeacher: 'Chưa phân công' });
+      });
+    });
+    return sortClasses(allDefaults);
+  }
+
   // === MODAL 1: RÚT NGẪU NHIÊN TỪ NGÂN HÀNG ĐỀ ===
   showRandomFromQuestionBankModal(subjectId, parentDom, isExamParam) {
     const oldModal = document.getElementById('random-qbank-modal');
@@ -21980,7 +22099,7 @@ render_ai_geometry(dom) {
     const subObj = subjects.find(s => s.id === subjectId) || { name: 'Môn học' };
     const chapters = (typeof db !== 'undefined' && db.getChapters) ? db.getChapters().filter(c => c.subjectId === subjectId) : [];
     const lessons = (typeof db !== 'undefined' && db.getLessons) ? db.getLessons().filter(l => l.subjectId === subjectId || chapters.some(c => c.id === l.chapterId)) : [];
-    const classes = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
+    const classes = this._getSelectableClasses();
     const questions = (typeof db !== 'undefined' && db.getQuestions) ? db.getQuestions().filter(q => q.subjectId === subjectId) : [];
 
     const isExamContext = typeof isExamParam === 'boolean' ? isExamParam : (Boolean(this.currentExamSubject) || this.currentTab === 'exams' || Boolean(this.currentExamSubTab));
@@ -22558,7 +22677,11 @@ render_ai_geometry(dom) {
 
     const subjects = (typeof db !== 'undefined' && db.getSubjects) ? db.getSubjects() : [];
     const subObj = subjects.find(s => s.id === subjectId) || { name: 'Môn học' };
-    const classes = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
+    const subGradeMatch = String(subjectId || '').match(/[6-9]/);
+    const initialGrade = subGradeMatch ? subGradeMatch[0] : '6';
+    const classes = this._getSelectableClasses(initialGrade);
+    const buildFileClassOptionsHtml = (list) => (list && list.length > 0 ? list : this._getSelectableClasses(initialGrade))
+      .map(c => `<option value="${c.id}">Lớp ${c.name || c.id}</option>`).join('');
 
     const isExamContext = typeof isExamParam === 'boolean' ? isExamParam : (Boolean(this.currentExamSubject) || this.currentTab === 'exams' || Boolean(this.currentExamSubTab));
     const titleLabelText = isExamContext ? 'Tên / Tiêu Đề Đề Kiểm Tra:' : 'Tên / Tiêu Đề Bài Tập:';
@@ -22605,17 +22728,17 @@ render_ai_geometry(dom) {
             <div>
               <label style="font-weight: 500; font-size:0.83rem; color:#1e293b; display:block; margin-bottom:0.3rem;">Chọn Khối Lớp:</label>
               <select id="rand-file-grade" style="width:100%; padding:0.55rem; border-radius:8px; border:1.5px solid #cbd5e1; font-weight: 400; background:#fff;">
-                <option value="6">Khối 6</option>
-                <option value="7">Khối 7</option>
-                <option value="8">Khối 8</option>
-                <option value="9">Khối 9</option>
+                <option value="6" ${initialGrade === '6' ? 'selected' : ''}>Khối 6</option>
+                <option value="7" ${initialGrade === '7' ? 'selected' : ''}>Khối 7</option>
+                <option value="8" ${initialGrade === '8' ? 'selected' : ''}>Khối 8</option>
+                <option value="9" ${initialGrade === '9' ? 'selected' : ''}>Khối 9</option>
               </select>
             </div>
 
             <div>
               <label style="font-weight: 500; font-size:0.83rem; color:#1e293b; display:block; margin-bottom:0.3rem;">Chọn Lớp Giao Bài:</label>
               <select id="rand-file-class" style="width:100%; padding:0.55rem; border-radius:8px; border:1.5px solid #cbd5e1; font-weight: 400; background:#fff;">
-                ${classes.map(c => `<option value="${c.id}">Lớp ${c.name || c.id}</option>`).join('')}
+                ${buildFileClassOptionsHtml(classes)}
               </select>
             </div>
           </div>
@@ -22741,6 +22864,20 @@ render_ai_geometry(dom) {
     document.body.appendChild(modal);
     modal.querySelector('#close-rand-file-modal').onclick = () => modal.remove();
     modal.querySelector('#btn-cancel-rand-file').onclick = () => modal.remove();
+
+    const gradeSelect = modal.querySelector('#rand-file-grade');
+    const classSelect = modal.querySelector('#rand-file-class');
+    const syncClassOptionsForGrade = (gVal) => {
+      if (!classSelect) return;
+      const list = this._getSelectableClasses(gVal);
+      const prevVal = classSelect.value;
+      classSelect.innerHTML = buildFileClassOptionsHtml(list);
+      const kept = list.find(c => c.id === prevVal);
+      classSelect.value = kept ? kept.id : (list[0] ? list[0].id : '');
+    };
+    if (gradeSelect) {
+      gradeSelect.onchange = () => syncClassOptionsForGrade(gradeSelect.value);
+    }
 
     const fileInp = modal.querySelector('#file-input-questions');
     const triggerBtn = modal.querySelector('#btn-trigger-file');
@@ -22915,8 +23052,8 @@ render_ai_geometry(dom) {
     modal.querySelector('#form-rand-file').onsubmit = (e) => {
       e.preventDefault();
       const title = modal.querySelector('#rand-file-asm-title').value.trim();
-      const grade = modal.querySelector('#rand-file-grade').value;
-      const classId = modal.querySelector('#rand-file-class').value;
+      const grade = modal.querySelector('#rand-file-grade').value || '6';
+      const classId = (modal.querySelector('#rand-file-class')?.value || `${grade}A1`).trim();
       const count = parseInt(modal.querySelector('#rand-file-q-count').value, 10);
       if (!Number.isFinite(count) || count < 1) {
         this.showToast('⚠️ Vui lòng nhập số câu cần rút hợp lệ (>= 1)!', 'warning');
@@ -24442,7 +24579,7 @@ render_ai_geometry(dom) {
     const oldModal = document.getElementById('assign-task-modal');
     if (oldModal) oldModal.remove();
 
-    const classes = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
+    const classes = this._getSelectableClasses();
     const students = (typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : [];
 
     const gradesMap = {};
