@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const os = require('os');
+const aiAnswerDetector = require('./ai_answer_detector.js');
 
 function getLocalIP() {
   const nets = os.networkInterfaces();
@@ -514,36 +515,44 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
     }).trim();
   };
 
-  const out = [];
+  const plainFmt = () => ({ b: false, u: false, hi: false, color: '' });
+  const outLines = [];
   const scopeStack = [];
   const skipStack = [];
   const skipTagsRe = /^<(w:instrText|w:delText|w:fldData|mc:Fallback|w:pPrChange|w:rPrChange)\b(?![^>]*\/>)/i;
   const skipCloseRe = /^<\/(w:instrText|w:delText|w:fldData|mc:Fallback|w:pPrChange|w:rPrChange)>/i;
+  let dsTableCols = null;
 
-  const pushToParent = (textChunk) => {
-    if (!textChunk) return;
+  const pushLineEntry = (entry) => {
+    if (!entry) return;
     if (scopeStack.length > 0) {
       const parent = scopeStack[scopeStack.length - 1];
-      if (parent.kind === 'p' || parent.kind === 'tc') {
-        parent.buf += textChunk;
+      if (parent.kind === 'tc') {
+        parent.lines.push(entry);
         return;
       }
     }
-    out.push(textChunk);
+    outLines.push(entry);
   };
 
-  const appendText = (s) => {
-    if (skipStack.length > 0) return;
+  const pushChunk = (rawText, customFmt) => {
+    if (!rawText) return;
     if (scopeStack.length > 0) {
       const top = scopeStack[scopeStack.length - 1];
       if (top.kind === 'p') {
-        if (top.pPrDepth === 0) top.buf += s;
+        if (top.pPrDepth === 0 && top.rPrDepth === 0) {
+          const decoded = decodeXmlEntities(rawText);
+          if (decoded) top.chunks.push({ text: decoded, fmt: customFmt || { ...top.curRunFmt } });
+        }
+        return;
       } else if (top.kind === 'tc') {
-        top.buf += s;
+        const decoded = decodeXmlEntities(rawText);
+        if (decoded) top.lines.push({ text: decoded, chunks: [{ text: decoded, fmt: customFmt || plainFmt() }] });
+        return;
       }
-    } else {
-      out.push(s);
     }
+    const decoded = decodeXmlEntities(rawText);
+    if (decoded) outLines.push({ text: decoded, chunks: [{ text: decoded, fmt: customFmt || plainFmt() }] });
   };
 
   const tokRe = /<[^>]+>|[^<]+/g;
@@ -551,7 +560,18 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
   while ((m = tokRe.exec(docXmlStr)) !== null) {
     const tok = m[0];
     if (!tok.startsWith('<')) {
-      appendText(tok);
+      if (skipStack.length === 0) {
+        if (scopeStack.length > 0) {
+          const top = scopeStack[scopeStack.length - 1];
+          if (top.kind === 'p') {
+            if (top.pPrDepth === 0 && top.rPrDepth === 0) pushChunk(tok);
+          } else if (top.kind === 'tc') {
+            if (/\S/.test(tok)) pushChunk(tok);
+          }
+        } else {
+          if (/\S/.test(tok)) pushChunk(tok);
+        }
+      }
       continue;
     }
 
@@ -573,6 +593,15 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
     }
     if (skipStack.length > 0) continue;
 
+    if (/^<w:tbl\b(?![^>]*\/>)/i.test(tok)) {
+      dsTableCols = null;
+      continue;
+    }
+    if (/^<\/w:tbl>/i.test(tok)) {
+      dsTableCols = null;
+      continue;
+    }
+
     if (/^<w:tr\b(?![^>]*\/>)/i.test(tok)) {
       scopeStack.push({ kind: 'tr', cells: [] });
       continue;
@@ -584,23 +613,61 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
       })();
       if (trIdx !== -1) {
         const finishedTr = scopeStack.splice(trIdx, scopeStack.length - trIdx)[0];
-        const rowCells = (finishedTr.cells || []).filter(Boolean);
-        if (rowCells.length > 0) {
-          let rowStr = '';
-          if (rowCells.every(c => !c.includes('\n'))) {
-            rowStr = rowCells.join('\t');
-          } else if (rowCells.length >= 2 && !rowCells[0].includes('\n') && rowCells[0].length <= 30) {
-            rowStr = rowCells[0] + '\t' + rowCells.slice(1).join('\n');
-          } else {
-            rowStr = rowCells.join('\n');
+        const rawCells = finishedTr.cells || [];
+        const cellTexts = rawCells.map(c => c.lines.map(l => l.text).join('\n').trim());
+        if (cellTexts.length >= 3) {
+          const cLast = (cellTexts[cellTexts.length - 1] || '').toLowerCase();
+          const cPrev = (cellTexts[cellTexts.length - 2] || '').toLowerCase();
+          if (/^(?:đúng|đ|true)$/i.test(cPrev) && /^(?:sai|s|false)$/i.test(cLast)) {
+            dsTableCols = { len: cellTexts.length, dungIdx: cellTexts.length - 2, saiIdx: cellTexts.length - 1 };
+          } else if (dsTableCols && rawCells.length === dsTableCols.len) {
+            const dv = cellTexts[dsTableCols.dungIdx];
+            const sv = cellTexts[dsTableCols.saiIdx];
+            const markRe = /^[xX✓✔☑vV]$/;
+            if (markRe.test(dv) && !sv) {
+              rawCells[dsTableCols.dungIdx].lines = [{ text: 'Đúng', chunks: [{ text: 'Đúng', fmt: plainFmt() }] }];
+            } else if (markRe.test(sv) && !dv) {
+              rawCells[dsTableCols.saiIdx].lines = [{ text: 'Sai', chunks: [{ text: 'Sai', fmt: plainFmt() }] }];
+            }
           }
-          pushToParent(rowStr + '\n');
+        }
+
+        const nonEmptyCells = rawCells.filter(c => c.lines.some(l => l.text.trim().length > 0));
+        if (nonEmptyCells.length > 0) {
+          if (nonEmptyCells.every(c => c.lines.length <= 1)) {
+            const joinedChunks = [];
+            const joinedTextParts = [];
+            nonEmptyCells.forEach((cell, cIdx) => {
+              if (cIdx > 0) { joinedTextParts.push('\t'); joinedChunks.push({ text: '\t', fmt: plainFmt() }); }
+              const lObj = cell.lines[0];
+              if (lObj) {
+                joinedTextParts.push(lObj.text);
+                joinedChunks.push(...lObj.chunks);
+              }
+            });
+            pushLineEntry({ text: joinedTextParts.join(''), chunks: joinedChunks });
+          } else if (nonEmptyCells.length >= 2 && nonEmptyCells[0].lines.length <= 1 && (nonEmptyCells[0].lines[0]?.text.length || 0) <= 30) {
+            const c0 = nonEmptyCells[0].lines[0];
+            const c1Lines = nonEmptyCells[1].lines;
+            if (c0 && c1Lines.length > 0) {
+              pushLineEntry({
+                text: c0.text + '\t' + c1Lines[0].text,
+                chunks: [...c0.chunks, { text: '\t', fmt: plainFmt() }, ...c1Lines[0].chunks]
+              });
+              for (let k = 1; k < c1Lines.length; k++) pushLineEntry(c1Lines[k]);
+            }
+            for (let ci = 2; ci < nonEmptyCells.length; ci++) {
+              nonEmptyCells[ci].lines.forEach(l => pushLineEntry(l));
+            }
+          } else {
+            nonEmptyCells.forEach(c => c.lines.forEach(l => pushLineEntry(l)));
+          }
         }
       }
       continue;
     }
     if (/^<w:tc\b(?![^>]*\/>)/i.test(tok)) {
-      scopeStack.push({ kind: 'tc', buf: '' });
+      scopeStack.push({ kind: 'tc', lines: [] });
       continue;
     }
     if (/^<\/w:tc>/i.test(tok)) {
@@ -610,40 +677,47 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
       })();
       if (tcIdx !== -1) {
         const finishedTc = scopeStack.splice(tcIdx, scopeStack.length - tcIdx)[0];
-        const cellText = String(finishedTc.buf || '')
-          .replace(/\r\n/g, '\n')
-          .replace(/\r/g, '\n')
-          .split('\n')
-          .map(l => l.replace(/[ \u00A0]+/g, ' ').trim())
-          .filter(Boolean)
-          .join('\n');
+        const cleanedLines = finishedTc.lines.filter(l => l.text.trim().length > 0);
         if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'tr') {
-          scopeStack[scopeStack.length - 1].cells.push(cellText);
-        } else if (cellText) {
-          pushToParent(cellText + '\t');
+          scopeStack[scopeStack.length - 1].cells.push({ lines: cleanedLines });
+        } else {
+          cleanedLines.forEach(l => pushLineEntry(l));
         }
       }
       continue;
     }
 
     if (/^<w:p\b(?![^>]*\/>)/i.test(tok)) {
-      scopeStack.push({ kind: 'p', buf: '', prefix: '', pPrDepth: 0, pPrBuf: '' });
+      scopeStack.push({ kind: 'p', chunks: [], prefix: '', pPrDepth: 0, pPrBuf: '', rPrDepth: 0, rPrBuf: '', curRunFmt: plainFmt() });
       continue;
     }
     if (/^<\/w:p>/i.test(tok)) {
       if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'p') {
         const finished = scopeStack.pop();
-        const bodyText = decodeXmlEntities(finished.buf);
-        const trimmedBody = bodyText.trim();
-        let line = bodyText;
+        // Split paragraph chunks by explicit line breaks inside <w:p>
+        const paraLines = [{ text: '', chunks: [] }];
+        for (const ch of finished.chunks) {
+          const parts = String(ch.text || '').split('\n');
+          for (let pi = 0; pi < parts.length; pi++) {
+            if (pi > 0) paraLines.push({ text: '', chunks: [] });
+            if (parts[pi]) {
+              const target = paraLines[paraLines.length - 1];
+              target.text += parts[pi];
+              target.chunks.push({ text: parts[pi], fmt: ch.fmt });
+            }
+          }
+        }
+        const trimmedBody = paraLines.map(l => l.text).join('\n').trim();
         if (
           finished.prefix &&
           trimmedBody &&
           !/^(?:Câu(?:\s|$)|Bài(?:\s|$)|Question(?:\s|$)|PHẦN(?:\s|$)|Phần(?:\s|$)|[A-Da-d]\s*[.):](?:\s|$)|\d{1,3}\s*[.):](?:\s|$))/i.test(trimmedBody)
         ) {
-          line = finished.prefix + ' ' + trimmedBody;
+          const pfx = finished.prefix + ' ';
+          paraLines[0].text = pfx + paraLines[0].text;
+          paraLines[0].chunks.unshift({ text: pfx, fmt: plainFmt() });
         }
-        pushToParent(line + '\n');
+        paraLines.forEach(l => pushLineEntry(l));
       }
       continue;
     }
@@ -683,14 +757,42 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
         curPara.pPrBuf += tok;
         continue;
       }
+
+      if (/^<w:r\b(?![^>]*\/>)/i.test(tok)) {
+        curPara.curRunFmt = plainFmt();
+        continue;
+      }
+      if (/^<w:rPr\/>/i.test(tok)) {
+        curPara.curRunFmt = plainFmt();
+        continue;
+      }
+      if (/^<w:rPr\b(?![^>]*\/>)/i.test(tok)) {
+        curPara.rPrDepth += 1;
+        curPara.rPrBuf = '';
+        continue;
+      }
+      if (/^<\/w:rPr>/i.test(tok)) {
+        if (curPara.rPrDepth > 0) curPara.rPrDepth -= 1;
+        if (curPara.rPrDepth === 0) {
+          curPara.curRunFmt = aiAnswerDetector.parseDocxRunFmt(curPara.rPrBuf);
+          curPara.rPrBuf = '';
+        }
+        continue;
+      }
+      if (curPara.rPrDepth > 0) {
+        curPara.rPrBuf += tok;
+        continue;
+      }
     }
 
-    if (/^<w:tab\b/i.test(tok)) appendText('\t');
-    else if (/^<w:noBreakHyphen\b/i.test(tok)) appendText('-');
-    else if (/^<(?:w:br|w:cr)\b/i.test(tok)) appendText('\n');
+    if (/^<w:tab\b/i.test(tok)) pushChunk('\t', plainFmt());
+    else if (/^<w:noBreakHyphen\b/i.test(tok)) pushChunk('-', plainFmt());
+    else if (/^<(?:w:br|w:cr)\b/i.test(tok)) pushChunk('\n', plainFmt());
   }
 
-  return out.join('')
+  const annotatedLines = aiAnswerDetector.annotateDocxOptionKeys(outLines);
+  return annotatedLines
+    .join('\n')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
@@ -699,7 +801,6 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
-
 function extractTextFromDocxBuffer(buf) {
   const zipRes = readZipEntriesMap(buf, new Set(['word/document.xml', 'word/numbering.xml', 'word/styles.xml']));
   if (!zipRes) return { ok: false, errorCode: 'INVALID_ZIP', error: 'Không giải mã được cấu trúc ZIP của tệp Word (.docx).' };
@@ -2013,7 +2114,7 @@ const server = http.createServer(async (req, res) => {
       if (isZip) {
         const resDocx = extractTextFromDocxBuffer(fileBuffer);
         if (resDocx.ok) {
-          sendJson(res, 200, { success: true, extractorVersion: 3, format: 'docx', text: resDocx.text });
+          sendJson(res, 200, { success: true, extractorVersion: 4, format: 'docx', text: resDocx.text });
         } else {
           sendJson(res, 400, { success: false, ...resDocx });
         }
@@ -2042,6 +2143,178 @@ const server = http.createServer(async (req, res) => {
       }
     } catch (e) {
       sendJson(res, 500, { success: false, errorCode: 'EXTRACT_EXCEPTION', error: e.message || 'Lỗi trích xuất tệp đề.' });
+    }
+    return;
+  }
+
+  // =========================================================================
+  // 🤖 API 0B: AI Nhận Diện Đáp Án Đúng Cho Câu Hỏi Chưa Có Đáp Án (/api/ai/detect-answers)
+  // =========================================================================
+  if (reqPath === '/api/ai/detect-answers' && req.method === 'POST') {
+    try {
+      const rawBody = await getRequestBody(req, 15 * 1024 * 1024);
+      const payload = JSON.parse(rawBody.toString('utf8') || '{}');
+      const inputQuestions = Array.isArray(payload.questions) ? payload.questions : [];
+      const subjectId = String(payload.subjectId || 'toan');
+      const grade = parseInt(payload.grade, 10) || 6;
+      const geminiKey = String(payload.apiKey || req.headers['x-gemini-key'] || process.env.GEMINI_API_KEY || '').trim();
+      const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
+      const bankRefs = (inMemoryDB && Array.isArray(inMemoryDB.questions)) ? inMemoryDB.questions : [];
+
+      let questionsOut = inputQuestions.map(q => ({ ...q }));
+      let engineUsed = 'offline_ai';
+
+      const unkeyedIndices = [];
+      questionsOut.forEach((q, idx) => {
+        if (q && !q.hasExplicitKey && (q.type || 'trac_nghiem') !== 'tu_luan') {
+          unkeyedIndices.push(idx);
+        }
+      });
+
+      // Tier 1: Cloud LLM when GEMINI_API_KEY / API key is available
+      if (unkeyedIndices.length > 0 && geminiKey && typeof fetch === 'function') {
+        try {
+          const compactPromptItems = unkeyedIndices.slice(0, 50).map(idx => {
+            const q = questionsOut[idx];
+            return {
+              idx,
+              type: q.type || 'trac_nghiem',
+              question: q.questionText,
+              options: q.options || undefined,
+              items: q.items ? q.items.map(it => it.text) : undefined
+            };
+          });
+          const sysPrompt = [
+            'Bạn là giáo viên giỏi chương trình THCS Việt Nam (GDPT 2018).',
+            'Hãy xác định đáp án đúng nhất cho từng câu hỏi chưa có đáp án bên dưới.',
+            'Trả về JSON array hợp lệ theo đúng mẫu:',
+            '[{"idx":0,"correctAnswer":1,"explanation":"..."}] với trac_nghiem (0=A,1=B,2=C,3=D),',
+            '[{"idx":1,"itemsCorrect":[true,false,true,false],"explanation":"..."}] với dung_sai,',
+            '[{"idx":2,"shortAnswer":"40","explanation":"..."}] với tra_loi_ngan.',
+            'Chỉ trả về JSON thuần, không markdown.',
+            `Môn: ${subjectId}, Khối: ${grade}. Danh sách câu hỏi:`,
+            JSON.stringify(compactPromptItems)
+          ].join('\n');
+
+          const ctrl = new AbortController();
+          const tOut = setTimeout(() => ctrl.abort(), 14000);
+          const gResp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: ctrl.signal,
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: sysPrompt }] }],
+                generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+              })
+            }
+          );
+          clearTimeout(tOut);
+          if (gResp.ok) {
+            const gData = await gResp.json();
+            const rawText = gData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const cleanedJson = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+            const solvedList = JSON.parse(cleanedJson);
+            if (Array.isArray(solvedList)) {
+              engineUsed = 'gemini_ai';
+              solvedList.forEach(ans => {
+                const q = questionsOut[ans?.idx];
+                if (!q || q.hasExplicitKey) return;
+                const qType = q.type || 'trac_nghiem';
+                if (qType === 'trac_nghiem' && Number.isInteger(ans.correctAnswer) && ans.correctAnswer >= 0 && ans.correctAnswer < (q.options?.length || 4)) {
+                  q.correctAnswer = ans.correctAnswer;
+                  q.hasExplicitKey = false;
+                  q.answerSource = 'ai_gemini';
+                  q.answerConfidence = 'high';
+                  if (ans.explanation && !q.explanation) q.explanation = ans.explanation;
+                } else if (qType === 'dung_sai' && Array.isArray(ans.itemsCorrect) && Array.isArray(q.items)) {
+                  q.items = q.items.map((it, i) => ({
+                    ...it,
+                    isCorrect: ans.itemsCorrect[i] !== undefined ? !!ans.itemsCorrect[i] : it.isCorrect
+                  }));
+                  q.answerSource = 'ai_gemini';
+                  q.answerConfidence = 'high';
+                  if (ans.explanation && !q.explanation) q.explanation = ans.explanation;
+                } else if (qType === 'tra_loi_ngan' && ans.shortAnswer !== undefined && String(ans.shortAnswer).trim()) {
+                  q.correctAnswer = String(ans.shortAnswer).trim();
+                  q.correctAnswerText = q.correctAnswer;
+                  q.answerSource = 'ai_gemini';
+                  q.answerConfidence = 'high';
+                  if (ans.explanation && !q.explanation) q.explanation = ans.explanation;
+                }
+              });
+            }
+          }
+        } catch (gemErr) {
+          console.warn('Gemini AI detect fallback to offline solver:', gemErr.message);
+        }
+      } else if (unkeyedIndices.length > 0 && openaiKey && typeof fetch === 'function') {
+        // Fallback OpenAI when OPENAI_API_KEY configured
+        try {
+          const compactPromptItems = unkeyedIndices.slice(0, 50).map(idx => ({
+            idx, type: questionsOut[idx].type || 'trac_nghiem', question: questionsOut[idx].questionText, options: questionsOut[idx].options, items: questionsOut[idx].items ? questionsOut[idx].items.map(it => it.text) : undefined
+          }));
+          const ctrl = new AbortController();
+          const tOut = setTimeout(() => ctrl.abort(), 14000);
+          const oResp = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${openaiKey}` },
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              model: 'gpt-4o-mini',
+              temperature: 0.1,
+              messages: [
+                { role: 'system', content: 'Trả về JSON array [{"idx":number,"correctAnswer":0..3,"itemsCorrect":[bool],"shortAnswer":string,"explanation":string}] cho câu hỏi THCS GDPT 2018.' },
+                { role: 'user', content: JSON.stringify(compactPromptItems) }
+              ]
+            })
+          });
+          clearTimeout(tOut);
+          if (oResp.ok) {
+            const oData = await oResp.json();
+            const rawText = oData?.choices?.[0]?.message?.content || '';
+            const cleanedJson = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+            const solvedList = JSON.parse(cleanedJson);
+            if (Array.isArray(solvedList)) {
+              engineUsed = 'openai_ai';
+              solvedList.forEach(ans => {
+                const q = questionsOut[ans?.idx];
+                if (!q || q.hasExplicitKey) return;
+                if ((q.type || 'trac_nghiem') === 'trac_nghiem' && Number.isInteger(ans.correctAnswer)) {
+                  q.correctAnswer = ans.correctAnswer;
+                  q.answerSource = 'ai_gemini';
+                  q.answerConfidence = 'high';
+                  if (ans.explanation && !q.explanation) q.explanation = ans.explanation;
+                } else if (q.type === 'dung_sai' && Array.isArray(ans.itemsCorrect) && Array.isArray(q.items)) {
+                  q.items = q.items.map((it, i) => ({ ...it, isCorrect: ans.itemsCorrect[i] !== undefined ? !!ans.itemsCorrect[i] : it.isCorrect }));
+                  q.answerSource = 'ai_gemini';
+                  q.answerConfidence = 'high';
+                } else if (q.type === 'tra_loi_ngan' && ans.shortAnswer) {
+                  q.correctAnswer = String(ans.shortAnswer).trim();
+                  q.correctAnswerText = q.correctAnswer;
+                  q.answerSource = 'ai_gemini';
+                  q.answerConfidence = 'high';
+                }
+              });
+            }
+          }
+        } catch (oErr) {}
+      }
+
+      // Tier 2: Offline AI Curriculum + Math + Fact Solver fills any remaining unsolved questions
+      const remainingToSolve = questionsOut.map(q => (q && !q.hasExplicitKey && q.answerSource === 'ai_gemini') ? { ...q, hasExplicitKey: true } : q);
+      const localRes = aiAnswerDetector.detectBatchLocal(remainingToSolve, { referenceQuestions: bankRefs, subjectId, grade });
+      questionsOut = localRes.questions.map((q, idx) => {
+        if (questionsOut[idx] && questionsOut[idx].answerSource === 'ai_gemini') {
+          return { ...questionsOut[idx], hasExplicitKey: false };
+        }
+        return q;
+      });
+
+      sendJson(res, 200, { success: true, engine: engineUsed, questions: questionsOut, stats: localRes.stats });
+    } catch (e) {
+      sendJson(res, 500, { success: false, error: e.message || 'Lỗi AI nhận diện đáp án.' });
     }
     return;
   }

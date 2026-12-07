@@ -1678,36 +1678,45 @@ class LMSApp {
       }).trim();
     };
 
-    const out = [];
+    const detector = (typeof window !== 'undefined' && window.AIAnswerDetector) ? window.AIAnswerDetector : null;
+    const plainFmt = () => ({ b: false, u: false, hi: false, color: '' });
+    const outLines = [];
     const scopeStack = [];
     const skipStack = [];
     const skipTagsRe = /^<(w:instrText|w:delText|w:fldData|mc:Fallback|w:pPrChange|w:rPrChange)\b(?![^>]*\/>)/i;
     const skipCloseRe = /^<\/(w:instrText|w:delText|w:fldData|mc:Fallback|w:pPrChange|w:rPrChange)>/i;
+    let dsTableCols = null;
 
-    const pushToParent = (textChunk) => {
-      if (!textChunk) return;
+    const pushLineEntry = (entry) => {
+      if (!entry) return;
       if (scopeStack.length > 0) {
         const parent = scopeStack[scopeStack.length - 1];
-        if (parent.kind === 'p' || parent.kind === 'tc') {
-          parent.buf += textChunk;
+        if (parent.kind === 'tc') {
+          parent.lines.push(entry);
           return;
         }
       }
-      out.push(textChunk);
+      outLines.push(entry);
     };
 
-    const appendText = (s) => {
-      if (skipStack.length > 0) return;
+    const pushChunk = (rawText, customFmt) => {
+      if (!rawText) return;
       if (scopeStack.length > 0) {
         const top = scopeStack[scopeStack.length - 1];
         if (top.kind === 'p') {
-          if (top.pPrDepth === 0) top.buf += s;
+          if (top.pPrDepth === 0 && top.rPrDepth === 0) {
+            const decoded = this._decodeXmlEntities(rawText);
+            if (decoded) top.chunks.push({ text: decoded, fmt: customFmt || { ...top.curRunFmt } });
+          }
+          return;
         } else if (top.kind === 'tc') {
-          top.buf += s;
+          const decoded = this._decodeXmlEntities(rawText);
+          if (decoded) top.lines.push({ text: decoded, chunks: [{ text: decoded, fmt: customFmt || plainFmt() }] });
+          return;
         }
-      } else {
-        out.push(s);
       }
+      const decoded = this._decodeXmlEntities(rawText);
+      if (decoded) outLines.push({ text: decoded, chunks: [{ text: decoded, fmt: customFmt || plainFmt() }] });
     };
 
     const tokRe = /<[^>]+>|[^<]+/g;
@@ -1715,7 +1724,7 @@ class LMSApp {
     while ((m = tokRe.exec(srcXml)) !== null) {
       const tok = m[0];
       if (!tok.startsWith('<')) {
-        appendText(tok);
+        if (skipStack.length === 0) pushChunk(tok);
         continue;
       }
 
@@ -1737,6 +1746,11 @@ class LMSApp {
       }
       if (skipStack.length > 0) continue;
 
+      if (/^<w:tbl\b(?![^>]*\/>)/i.test(tok) || /^<\/w:tbl>/i.test(tok)) {
+        dsTableCols = null;
+        continue;
+      }
+
       if (/^<w:tr\b(?![^>]*\/>)/i.test(tok)) {
         scopeStack.push({ kind: 'tr', cells: [] });
         continue;
@@ -1748,23 +1762,61 @@ class LMSApp {
         })();
         if (trIdx !== -1) {
           const finishedTr = scopeStack.splice(trIdx, scopeStack.length - trIdx)[0];
-          const rowCells = (finishedTr.cells || []).filter(Boolean);
-          if (rowCells.length > 0) {
-            let rowStr = '';
-            if (rowCells.every(c => !c.includes('\n'))) {
-              rowStr = rowCells.join('\t');
-            } else if (rowCells.length >= 2 && !rowCells[0].includes('\n') && rowCells[0].length <= 30) {
-              rowStr = rowCells[0] + '\t' + rowCells.slice(1).join('\n');
-            } else {
-              rowStr = rowCells.join('\n');
+          const rawCells = finishedTr.cells || [];
+          const cellTexts = rawCells.map(c => c.lines.map(l => l.text).join('\n').trim());
+          if (cellTexts.length >= 3) {
+            const cLast = (cellTexts[cellTexts.length - 1] || '').toLowerCase();
+            const cPrev = (cellTexts[cellTexts.length - 2] || '').toLowerCase();
+            if (/^(?:đúng|đ|true)$/i.test(cPrev) && /^(?:sai|s|false)$/i.test(cLast)) {
+              dsTableCols = { len: cellTexts.length, dungIdx: cellTexts.length - 2, saiIdx: cellTexts.length - 1 };
+            } else if (dsTableCols && rawCells.length === dsTableCols.len) {
+              const dv = cellTexts[dsTableCols.dungIdx];
+              const sv = cellTexts[dsTableCols.saiIdx];
+              const markRe = /^[xX✓✔☑vV]$/;
+              if (markRe.test(dv) && !sv) {
+                rawCells[dsTableCols.dungIdx].lines = [{ text: 'Đúng', chunks: [{ text: 'Đúng', fmt: plainFmt() }] }];
+              } else if (markRe.test(sv) && !dv) {
+                rawCells[dsTableCols.saiIdx].lines = [{ text: 'Sai', chunks: [{ text: 'Sai', fmt: plainFmt() }] }];
+              }
             }
-            pushToParent(rowStr + '\n');
+          }
+
+          const nonEmptyCells = rawCells.filter(c => c.lines.some(l => l.text.trim().length > 0));
+          if (nonEmptyCells.length > 0) {
+            if (nonEmptyCells.every(c => c.lines.length <= 1)) {
+              const joinedChunks = [];
+              const joinedTextParts = [];
+              nonEmptyCells.forEach((cell, cIdx) => {
+                if (cIdx > 0) { joinedTextParts.push('\t'); joinedChunks.push({ text: '\t', fmt: plainFmt() }); }
+                const lObj = cell.lines[0];
+                if (lObj) {
+                  joinedTextParts.push(lObj.text);
+                  joinedChunks.push(...lObj.chunks);
+                }
+              });
+              pushLineEntry({ text: joinedTextParts.join(''), chunks: joinedChunks });
+            } else if (nonEmptyCells.length >= 2 && nonEmptyCells[0].lines.length <= 1 && (nonEmptyCells[0].lines[0]?.text.length || 0) <= 30) {
+              const c0 = nonEmptyCells[0].lines[0];
+              const c1Lines = nonEmptyCells[1].lines;
+              if (c0 && c1Lines.length > 0) {
+                pushLineEntry({
+                  text: c0.text + '\t' + c1Lines[0].text,
+                  chunks: [...c0.chunks, { text: '\t', fmt: plainFmt() }, ...c1Lines[0].chunks]
+                });
+                for (let k = 1; k < c1Lines.length; k++) pushLineEntry(c1Lines[k]);
+              }
+              for (let ci = 2; ci < nonEmptyCells.length; ci++) {
+                nonEmptyCells[ci].lines.forEach(l => pushLineEntry(l));
+              }
+            } else {
+              nonEmptyCells.forEach(c => c.lines.forEach(l => pushLineEntry(l)));
+            }
           }
         }
         continue;
       }
       if (/^<w:tc\b(?![^>]*\/>)/i.test(tok)) {
-        scopeStack.push({ kind: 'tc', buf: '' });
+        scopeStack.push({ kind: 'tc', lines: [] });
         continue;
       }
       if (/^<\/w:tc>/i.test(tok)) {
@@ -1774,40 +1826,46 @@ class LMSApp {
         })();
         if (tcIdx !== -1) {
           const finishedTc = scopeStack.splice(tcIdx, scopeStack.length - tcIdx)[0];
-          const cellText = String(finishedTc.buf || '')
-            .replace(/\r\n/g, '\n')
-            .replace(/\r/g, '\n')
-            .split('\n')
-            .map(l => l.replace(/[ \u00A0]+/g, ' ').trim())
-            .filter(Boolean)
-            .join('\n');
+          const cleanedLines = finishedTc.lines.filter(l => l.text.trim().length > 0);
           if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'tr') {
-            scopeStack[scopeStack.length - 1].cells.push(cellText);
-          } else if (cellText) {
-            pushToParent(cellText + '\t');
+            scopeStack[scopeStack.length - 1].cells.push({ lines: cleanedLines });
+          } else {
+            cleanedLines.forEach(l => pushLineEntry(l));
           }
         }
         continue;
       }
 
       if (/^<w:p\b(?![^>]*\/>)/i.test(tok)) {
-        scopeStack.push({ kind: 'p', buf: '', prefix: '', pPrDepth: 0, pPrBuf: '' });
+        scopeStack.push({ kind: 'p', chunks: [], prefix: '', pPrDepth: 0, pPrBuf: '', rPrDepth: 0, rPrBuf: '', curRunFmt: plainFmt() });
         continue;
       }
       if (/^<\/w:p>/i.test(tok)) {
         if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'p') {
           const finished = scopeStack.pop();
-          const bodyText = this._decodeXmlEntities(finished.buf);
-          const trimmedBody = bodyText.trim();
-          let line = bodyText;
+          const paraLines = [{ text: '', chunks: [] }];
+          for (const ch of finished.chunks) {
+            const parts = String(ch.text || '').split('\n');
+            for (let pi = 0; pi < parts.length; pi++) {
+              if (pi > 0) paraLines.push({ text: '', chunks: [] });
+              if (parts[pi]) {
+                const target = paraLines[paraLines.length - 1];
+                target.text += parts[pi];
+                target.chunks.push({ text: parts[pi], fmt: ch.fmt });
+              }
+            }
+          }
+          const trimmedBody = paraLines.map(l => l.text).join('\n').trim();
           if (
             finished.prefix &&
             trimmedBody &&
             !/^(?:Câu(?:\s|$)|Bài(?:\s|$)|Question(?:\s|$)|PHẦN(?:\s|$)|Phần(?:\s|$)|[A-Da-d]\s*[.):](?:\s|$)|\d{1,3}\s*[.):](?:\s|$))/i.test(trimmedBody)
           ) {
-            line = finished.prefix + ' ' + trimmedBody;
+            const pfx = finished.prefix + ' ';
+            paraLines[0].text = pfx + paraLines[0].text;
+            paraLines[0].chunks.unshift({ text: pfx, fmt: plainFmt() });
           }
-          pushToParent(line + '\n');
+          paraLines.forEach(l => pushLineEntry(l));
         }
         continue;
       }
@@ -1847,14 +1905,41 @@ class LMSApp {
           curPara.pPrBuf += tok;
           continue;
         }
+
+        if (/^<w:r\b(?![^>]*\/>)/i.test(tok) || /^<w:rPr\/>/i.test(tok)) {
+          curPara.curRunFmt = plainFmt();
+          continue;
+        }
+        if (/^<w:rPr\b(?![^>]*\/>)/i.test(tok)) {
+          curPara.rPrDepth += 1;
+          curPara.rPrBuf = '';
+          continue;
+        }
+        if (/^<\/w:rPr>/i.test(tok)) {
+          if (curPara.rPrDepth > 0) curPara.rPrDepth -= 1;
+          if (curPara.rPrDepth === 0) {
+            curPara.curRunFmt = (detector && detector.parseDocxRunFmt) ? detector.parseDocxRunFmt(curPara.rPrBuf) : plainFmt();
+            curPara.rPrBuf = '';
+          }
+          continue;
+        }
+        if (curPara.rPrDepth > 0) {
+          curPara.rPrBuf += tok;
+          continue;
+        }
       }
 
-      if (/^<w:tab\b/i.test(tok)) appendText('\t');
-      else if (/^<w:noBreakHyphen\b/i.test(tok)) appendText('-');
-      else if (/^<(?:w:br|w:cr)\b/i.test(tok)) appendText('\n');
+      if (/^<w:tab\b/i.test(tok)) pushChunk('\t', plainFmt());
+      else if (/^<w:noBreakHyphen\b/i.test(tok)) pushChunk('-', plainFmt());
+      else if (/^<(?:w:br|w:cr)\b/i.test(tok)) pushChunk('\n', plainFmt());
     }
 
-    return out.join('')
+    const annotatedLines = (detector && detector.annotateDocxOptionKeys)
+      ? detector.annotateDocxOptionKeys(outLines)
+      : outLines.map(l => l.text);
+
+    return annotatedLines
+      .join('\n')
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n')
       .split('\n')
@@ -1964,10 +2049,10 @@ class LMSApp {
         });
         const json = await resp.json().catch(() => null);
         if (resp.ok && json && json.success && json.text) {
-          if (Number(json.extractorVersion) >= 3) {
+          if (Number(json.extractorVersion) >= 4) {
             return json.text;
           }
-          // Old server still running in memory without extractorVersion >= 3: keep as backup, run full browser XML+numbering+styles parser below
+          // Old server still running in memory without extractorVersion >= 4: keep as backup, run full browser v4 XML+fmt parser below
           staleServerText = String(json.text || '');
         }
         if (json && json.errorCode) {
@@ -2095,6 +2180,117 @@ class LMSApp {
     return result;
   }
 
+  _escapeUploadHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  _getAnswerSourceMeta(q) {
+    const type = (q && q.type) || 'trac_nghiem';
+    const src = String((q && q.answerSource) || '');
+    if (type === 'tu_luan' || src === 'essay') {
+      return { key: 'essay', label: '📝 Tự luận', bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
+    }
+    if ((q && q.hasExplicitKey) || src === 'file_key') {
+      return { key: 'file_key', label: '✅ Từ tệp', bg: '#dcfce7', color: '#15803d', border: '#86efac' };
+    }
+    if (src.startsWith('ai') && src !== 'ai_none') {
+      return { key: 'ai', label: '🤖 AI nhận diện', bg: '#dbeafe', color: '#1d4ed8', border: '#93c5fd' };
+    }
+    return { key: 'unverified', label: '⚠️ GV kiểm tra', bg: '#fef3c7', color: '#b45309', border: '#fde68a' };
+  }
+
+  _summarizeAnswerSources(questions) {
+    const list = Array.isArray(questions) ? questions : [];
+    const counts = { total: list.length, fileKeyCount: 0, aiCount: 0, essayCount: 0, unverifiedCount: 0 };
+    for (const q of list) {
+      const k = this._getAnswerSourceMeta(q).key;
+      if (k === 'file_key') counts.fileKeyCount += 1;
+      else if (k === 'ai') counts.aiCount += 1;
+      else if (k === 'essay') counts.essayCount += 1;
+      else counts.unverifiedCount += 1;
+    }
+    return counts;
+  }
+
+  async _configureGeminiKeyAndRedetect(questions, grade, subjectId) {
+    if (typeof prompt !== 'function') return null;
+    const current = (typeof localStorage !== 'undefined' && localStorage.getItem('THCS_LMS_GEMINI_API_KEY')) || '';
+    const entered = prompt(
+      'Nhập Gemini API Key (Google AI Studio, bắt đầu bằng AIza...) để AI nhận diện đáp án nâng cao cho mọi môn học (để trống nếu muốn xóa Key):',
+      current
+    );
+    if (entered === null) return null;
+    const cleaned = String(entered).trim();
+    if (typeof localStorage !== 'undefined') {
+      if (cleaned) localStorage.setItem('THCS_LMS_GEMINI_API_KEY', cleaned);
+      else localStorage.removeItem('THCS_LMS_GEMINI_API_KEY');
+    }
+    const resetList = (questions || []).map(q => (q && !q.hasExplicitKey && q.answerSource !== 'file_key')
+      ? { ...q, answerSource: undefined }
+      : q);
+    return this._detectMissingAnswersWithAI(resetList, grade, subjectId);
+  }
+
+  /**
+   * Sử dụng AI (API Gemini/OpenAI trên máy chủ nếu cấu hình + AI nội bộ đa tầng ngoại tuyến)
+   * để tự động nhận diện đáp án đúng cho các câu hỏi chưa có đáp án/định dạng đánh dấu trong tệp.
+   */
+  async _detectMissingAnswersWithAI(questions, defaultGrade = 6, defaultSubjectId = 'toan') {
+    const list = Array.isArray(questions) ? questions : [];
+    if (list.length === 0) return { questions: list, stats: { total: 0, fileKeyCount: 0, solvedByAiCount: 0, unverifiedCount: 0 } };
+
+    const needAi = list.some(q => q && !q.hasExplicitKey && (q.type || 'trac_nghiem') !== 'tu_luan');
+    if (!needAi) {
+      const fileKeyCount = list.filter(q => q && q.hasExplicitKey).length;
+      return {
+        questions: list.map(q => ({ ...q, answerSource: q.hasExplicitKey ? (q.answerSource || 'file_key') : (q.type === 'tu_luan' ? 'essay' : 'file_key') })),
+        stats: { total: list.length, fileKeyCount, solvedByAiCount: 0, unverifiedCount: 0 }
+      };
+    }
+
+    const isFileProto = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+    const userGeminiKey = (typeof localStorage !== 'undefined' && localStorage.getItem('THCS_LMS_GEMINI_API_KEY')) || '';
+
+    // 1. Gọi /api/ai/detect-answers nếu có máy chủ
+    if (typeof fetch !== 'undefined' && !isFileProto) {
+      try {
+        const resp = await fetch('/api/ai/detect-answers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            questions: list,
+            grade: defaultGrade,
+            subjectId: defaultSubjectId,
+            apiKey: userGeminiKey || undefined
+          })
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => null);
+          if (data && data.success && Array.isArray(data.questions) && data.questions.length === list.length) {
+            return { questions: data.questions, stats: data.stats || {} };
+          }
+        }
+      } catch (e) {}
+    }
+
+    // 2. Fallback AI nội bộ trực tiếp trên trình duyệt (100% offline, hỗ trợ đối chiếu ngân hàng + giải toán/bảng tính + tri thức THCS)
+    const detector = (typeof window !== 'undefined' && window.AIAnswerDetector) ? window.AIAnswerDetector : null;
+    if (detector && typeof detector.detectBatchLocal === 'function') {
+      const refBank = (typeof db !== 'undefined' && db && db.getQuestions) ? db.getQuestions() : [];
+      return detector.detectBatchLocal(list, {
+        referenceQuestions: refBank,
+        grade: defaultGrade,
+        subjectId: defaultSubjectId
+      });
+    }
+
+    return { questions: list, stats: { total: list.length, fileKeyCount: 0, solvedByAiCount: 0, unverifiedCount: list.length } };
+  }
+
   async extractQuestionsFromUploadedFile(file, defaultGrade = 6, defaultSubjectId = 'toan') {
     if (!file) throw new Error('Chưa chọn tệp nào.');
     const fileName = String(file.name || 'file');
@@ -2106,17 +2302,23 @@ class LMSApp {
     const isOle2Magic = u8.length >= 4 && u8[0] === 0xD0 && u8[1] === 0xCF && u8[2] === 0x11 && u8[3] === 0xE0;
     const isPdfMagic = u8.length >= 4 && u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46; // %PDF
 
+    const finishWithAi = async (format, rawText, parsedQuestions) => {
+      const aiRes = await this._detectMissingAnswersWithAI(parsedQuestions, defaultGrade, defaultSubjectId);
+      return {
+        format,
+        rawText,
+        questions: aiRes.questions,
+        aiStats: aiRes.stats
+      };
+    };
+
     // 1. Excel (.xlsx / .xls)
     if ((ext === 'xlsx' || ext === 'xls' || (isOle2Magic && ext === 'xls')) && typeof XLSX !== 'undefined') {
       const wb = XLSX.read(u8, { type: 'array' });
       const sheetName = wb.SheetNames[0];
       const ws = wb.Sheets[sheetName];
       const rows = this._extractNormalizedExcelRows(ws);
-      return {
-        format: 'excel',
-        rawText: '',
-        questions: this.parseQuestionsFromExcel(rows, defaultGrade, defaultSubjectId)
-      };
+      return finishWithAi('excel', '', this.parseQuestionsFromExcel(rows, defaultGrade, defaultSubjectId));
     }
 
     // 2. Old Word 97-2003 binary .doc (OLE2 Compound File)
@@ -2133,20 +2335,12 @@ class LMSApp {
           throw new Error('Tệp này thực chất có định dạng RTF (Rich Text Format) đổi tên thành .docx. Vui lòng mở bằng Word và Lưu dưới dạng .docx chuẩn rồi tải lên lại!');
         }
         const rawFallback = this._decodeTextBufferSmart(arrayBuffer);
-        return {
-          format: 'text',
-          rawText: rawFallback,
-          questions: this.parseQuestionsFromText(rawFallback, defaultGrade, defaultSubjectId)
-        };
+        return finishWithAi('text', rawFallback, this.parseQuestionsFromText(rawFallback, defaultGrade, defaultSubjectId));
       }
 
       try {
         const rawText = await this._extractDocxTextWithFallbacks(arrayBuffer, fileName);
-        return {
-          format: 'docx',
-          rawText,
-          questions: this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId)
-        };
+        return finishWithAi('docx', rawText, this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId));
       } catch (docxErr) {
         // Fallback if zip actually contained an Excel workbook
         if (typeof XLSX !== 'undefined') {
@@ -2154,11 +2348,7 @@ class LMSApp {
             const wb = XLSX.read(u8, { type: 'array' });
             if (wb && wb.SheetNames && wb.SheetNames.length > 0 && String(docxErr.message || '').includes('Excel')) {
               const rows = this._extractNormalizedExcelRows(wb.Sheets[wb.SheetNames[0]]);
-              return {
-                format: 'excel',
-                rawText: '',
-                questions: this.parseQuestionsFromExcel(rows, defaultGrade, defaultSubjectId)
-              };
+              return finishWithAi('excel', '', this.parseQuestionsFromExcel(rows, defaultGrade, defaultSubjectId));
             }
           } catch (e) {}
         }
@@ -2172,11 +2362,7 @@ class LMSApp {
       if (!rawText || !rawText.trim()) {
         throw new Error('Tệp PDF này chỉ chứa hình ảnh scan (không có văn bản chữ). Vui lòng dùng tệp Word (.docx) hoặc tệp PDF có lớp văn bản gốc.');
       }
-      return {
-        format: 'pdf',
-        rawText,
-        questions: this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId)
-      };
+      return finishWithAi('pdf', rawText, this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId));
     }
 
     // 5. JSON array/object
@@ -2184,30 +2370,31 @@ class LMSApp {
       const rawJsonText = this._decodeTextBufferSmart(arrayBuffer);
       const parsedJson = JSON.parse(rawJsonText);
       const arr = Array.isArray(parsedJson) ? parsedJson : (Array.isArray(parsedJson.questions) ? parsedJson.questions : []);
-      const normalized = arr.map((q, idx) => ({
-        id: q.id || ('q_json_' + Date.now() + '_' + idx),
-        subjectId: q.subjectId || defaultSubjectId,
-        grade: q.grade || defaultGrade,
-        type: q.type || (q.options ? 'trac_nghiem' : 'tu_luan'),
-        difficulty: q.difficulty || 'thong_hieu',
-        questionText: q.questionText || q.question || '',
-        options: Array.isArray(q.options) ? q.options : undefined,
-        correctAnswer: q.correctAnswer !== undefined ? q.correctAnswer : 0,
-        items: q.items,
-        explanation: q.explanation || '',
-        score: q.score || 0.25,
-        checked: true
-      }));
-      return { format: 'json', rawText: rawJsonText, questions: normalized };
+      const normalized = arr.map((q, idx) => {
+        const hasKey = q.correctAnswer !== undefined && q.correctAnswer !== null && q.correctAnswer !== '';
+        return {
+          id: q.id || ('q_json_' + Date.now() + '_' + idx),
+          subjectId: q.subjectId || defaultSubjectId,
+          grade: q.grade || defaultGrade,
+          type: q.type || (q.options ? 'trac_nghiem' : 'tu_luan'),
+          difficulty: q.difficulty || 'thong_hieu',
+          questionText: q.questionText || q.question || '',
+          options: Array.isArray(q.options) ? q.options : undefined,
+          correctAnswer: hasKey ? q.correctAnswer : 0,
+          hasExplicitKey: hasKey,
+          answerSource: hasKey ? 'file_key' : 'pending_ai',
+          items: q.items,
+          explanation: q.explanation || '',
+          score: q.score || 0.25,
+          checked: true
+        };
+      });
+      return finishWithAi('json', rawJsonText, normalized);
     }
 
     // 6. Plain Text (.txt / .csv) with smart UTF-8 / UTF-16 / Windows-1258 decoding
     const rawText = this._decodeTextBufferSmart(arrayBuffer);
-    return {
-      format: 'text',
-      rawText,
-      questions: this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId)
-    };
+    return finishWithAi('text', rawText, this.parseQuestionsFromText(rawText, defaultGrade, defaultSubjectId));
   }
 
   toggleShareLecture(fileId) {
@@ -5953,26 +6140,77 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       .replace(/([^\n])\s{2,}(?=(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question)\s*\d+\s*[:.)\/\-])/gi, '$1\n')
       .replace(/(?:^|\n)\s*[-–—=*\s]{2,}HẾT[-–—=*\s.!]*$/gmi, '\n');
 
-    // Thu thập Bảng đáp án / Hướng dẫn chấm tổng hợp ở cuối đề (nếu có) trước khi tách câu hỏi
+    // Thu thập Bảng đáp án / Hướng dẫn chấm tổng hợp ở cuối đề (hỗ trợ cả bảng ngang, cột dọc, trắc nghiệm, Đúng/Sai, TL ngắn)
     const footerAnswerMap = {};
+    const footerDSAnswerMap = {};
+    const footerShortAnswerMap = {};
     const footerAnsHeading = text.match(/\n\s*(?:[-=*\s]*)(?:BẢNG\s+ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM(?:\s*(?:&|VÀ)\s*THANG\s*ĐIỂM)?|THANG\s*ĐIỂM|ĐÁP\s+ÁN(?:\s+(?:VÀ\s+(?:THANG\s*ĐIỂM|HƯỚNG\s+DẪN\s+CHẤM)|ĐỀ|CHUẨN|THAM\s+KHẢO|CHI\s+TIẾT))?)\s*[:.]?\s*\n([\s\S]+)$/i);
-    if (footerAnsHeading && footerAnsHeading.index > text.length * 0.4) {
+    if (footerAnsHeading && footerAnsHeading.index > text.length * 0.25) {
       const tail = footerAnsHeading[1];
       const hasFullQuestionOpts = /(?:^|\n)\s*A\s*[.:)]\s+[^\n]{4,}\n\s*B\s*[.:)]\s+/i.test(tail);
       const hasDSQuestionOpts = /(?:^|\n)\s*[a-d]\)\s+[^\n]{15,}[\s\S]{0,200}\n\s*[b-d]\)\s+[^\n]{15,}/i.test(tail);
-      const nonKeyTail = tail
-        .split('\n')
-        .filter(l => (l.match(/(?:Câu\s*)?\d{1,3}\s*[-.:)]\s*[A-D]\b/gi) || []).length < 2)
+      const tailLines = tail.split('\n').map(l => l.trim()).filter(Boolean);
+      const nonKeyTail = tailLines
+        .filter(l => (l.match(/(?:Câu\s*)?\d{1,3}\s*(?:[-.:)]|\t)\s*[A-D]\b/gi) || []).length < 2)
+        .filter(l => !/^(?:Câu(?:\s*hỏi)?|STT|Đáp\s*án|Đ\/A)\b/i.test(l))
         .join('\n');
       const hasNextSectionOrStem =
         /(?:^|\n)\s*(?:PHẦN|Phần)\s+(?:I{1,3}V?|IV|[1-4]|[A-D])\b/i.test(tail) ||
         /(?:^|\n)\s*[IVX]+\s*[.:)]\s*(?:TỰ\s*LUẬN|ĐÚNG\s*[\/\-–]?\s*SAI|TRẮC\s*NGHIỆM|TRẢ\s*LỜI\s*NGẮN)/i.test(tail) ||
         /(?:^|\n)\s*(?:Câu(?:\s*(?:số|hỏi))?|Bài|Question)\s*\d+\s*[:.)\/]\s*[^\n]{25,}/i.test(nonKeyTail) ||
         /(?:^|\n)\s*\d{1,3}\s*[.)]\s+[^\n]{30,}/.test(nonKeyTail);
-      const ansPairs = [...tail.matchAll(/(?:Câu\s*)?(\d{1,3})\s*[-.:)]\s*([A-D])\b/gi)];
-      if (!hasFullQuestionOpts && !hasDSQuestionOpts && !hasNextSectionOrStem && (ansPairs.length >= 2 || /BẢNG\s+ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM|THANG\s*ĐIỂM/i.test(footerAnsHeading[0]))) {
+
+      // 1. Pair matches: 1.A 2-B 3:C or 1\tA
+      const ansPairs = [...tail.matchAll(/(?:Câu\s*)?(\d{1,3})\s*(?:[-.:)]|\t)\s*([A-D])(?=$|[\s,;|/\t])/gi)];
+      // 2. Tabular horizontal rows: [Câu] 1 2 3 4 / [Đáp án] A B C D
+      const tableNumAnsPairs = [];
+      for (let tl = 0; tl + 1 < tailLines.length; tl++) {
+        const numToks = tailLines[tl]
+          .replace(/^(?:Câu(?:\s*hỏi)?|STT)\s*[:.]?\s*/i, '')
+          .split(/[\t\s|,;]+/)
+          .filter(Boolean);
+        const ansToks = tailLines[tl + 1]
+          .replace(/^(?:Đáp\s*án(?:\s*đúng)?|Đ\/A|Chọn)\s*[:.]?\s*/i, '')
+          .split(/[\t\s|,;]+/)
+          .filter(Boolean);
+        const allInts = numToks.length >= 2 && numToks.every(t => /^\d{1,3}$/.test(t) && parseInt(t, 10) >= 1 && parseInt(t, 10) <= 200);
+        const allMcqLetters = ansToks.length >= 2 && ansToks.every(t => /^[A-D]$/i.test(t));
+        if (allInts && allMcqLetters && numToks.length === ansToks.length) {
+          numToks.forEach((nTok, k) => {
+            tableNumAnsPairs.push([parseInt(nTok, 10), ansToks[k].toUpperCase()]);
+          });
+        }
+      }
+      // 3. Đúng/Sai & trả lời ngắn lines in footer: Câu 13: a-Đ, b-S, c-Đ, d-S  or  13. 42
+      const dsFooterLines = [];
+      const shortFooterLines = [];
+      tailLines.forEach(ln => {
+        const dsLM = ln.match(/^(?:Câu\s*)?(\d{1,3})\s*(?:[-.:)]|\t)\s*(.+)$/i);
+        if (dsLM) {
+          const qn = parseInt(dsLM[1], 10);
+          const rhs = dsLM[2].trim();
+          const dsToks = [...rhs.matchAll(/(?:^|[\s,;\/\-|a-d1-4.:)]+)(ĐÚNG|SAI|TRUE|FALSE|Đ|S)(?=$|[\s,;\/\-|])/gi)];
+          if (dsToks.length >= 2) {
+            dsFooterLines.push([qn, dsToks.map(t => /^(?:Đ|ĐÚNG|TRUE)$/i.test(t[1]))]);
+          } else if (!/^[A-D]$/i.test(rhs) && rhs.length <= 40 && !/[?]{1}/.test(rhs)) {
+            shortFooterLines.push([qn, rhs]);
+          }
+        }
+      });
+
+      const hasExplicitHeader = /BẢNG\s+ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM|THANG\s*ĐIỂM/i.test(footerAnsHeading[0]);
+      if (!hasFullQuestionOpts && !hasDSQuestionOpts && !hasNextSectionOrStem && (ansPairs.length >= 2 || tableNumAnsPairs.length >= 2 || dsFooterLines.length >= 1 || hasExplicitHeader)) {
         ansPairs.forEach(m => {
           footerAnswerMap[parseInt(m[1], 10)] = m[2].toUpperCase();
+        });
+        tableNumAnsPairs.forEach(([qn, ltr]) => {
+          footerAnswerMap[qn] = ltr;
+        });
+        dsFooterLines.forEach(([qn, arr]) => {
+          footerDSAnswerMap[qn] = arr;
+        });
+        shortFooterLines.forEach(([qn, rhs]) => {
+          footerShortAnswerMap[qn] = rhs;
         });
         text = text.slice(0, footerAnsHeading.index).trim();
       }
@@ -5996,6 +6234,14 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         (hasSectionKeywords && trimmed.length < 100 && !/[?]/.test(trimmed) && !/\bA\s*[.:)]/.test(trimmed))
       );
       const isQuestionBodyLine = preQCheckRe.test(trimmed) || /^\s*(?:[*•+\-]+\s*)?\d{1,3}\s*(?:[.):]|[-–—]\s+|\s{3,})\s*\S/.test(trimmed);
+      const isDSTableColHeader = !isQuestionBodyLine &&
+        /^(?:STT|Ý|Mệnh\s*đề|Nội\s*dung|Phát\s*biểu)(?=[\s\t.:|]|$)/i.test(trimmed) &&
+        hasDSKeyword && trimmed.length < 100 && !/[?]/.test(trimmed) && !/\bA\s*[.:)]/.test(trimmed);
+      if (isDSTableColHeader) {
+        cleanedLines.push(line);
+        lineSecHints.push('__KEEP_DUNG_SAI__');
+        continue;
+      }
       if (isSectionBanner && !isQuestionBodyLine) {
         if (hasDSKeyword) activeSecHint = 'dung_sai';
         else if (/trả\s*lời\s*ngắn/.test(lower)) activeSecHint = 'tra_loi_ngan';
@@ -6051,6 +6297,10 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     for (let li = 0; li < cleanedLines.length; li++) {
       const line = cleanedLines[li];
       const hintHere = lineSecHints[li] || null;
+      if (hintHere === '__KEEP_DUNG_SAI__') {
+        if (!currentHint) currentHint = 'dung_sai';
+        continue;
+      }
       const qNumMatch = line.match(/^\s*(?:[*•+\-–—]+\s*)?(?:(?:Câu(?:\s*(?:số|hỏi))?|Bài(?:\s*tập)?|Question|Q)\s*(\d+)|\[(?:Câu|Bài)\s*(\d+)\])/i);
       const numMatch = line.match(numStartLineRe);
 
@@ -6119,7 +6369,12 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     }
 
     if (rawBlocks.length <= 1 && text.length > 80) {
-      const doubleNewlineBlocks = text.split(/\n\s*\n/).map(b => b.trim()).filter(b => b.length > 5);
+      const alreadyStructuredQuestion = rawBlocks.length === 1 && (
+        qStartLineRe.test(rawBlocks[0].text) || hasBlockContentHint(rawBlocks[0].text)
+      );
+      const doubleNewlineBlocks = !alreadyStructuredQuestion
+        ? text.split(/\n\s*\n/).map(b => b.trim()).filter(b => b.length > 5)
+        : [];
       if (doubleNewlineBlocks.length > 1) {
         rawBlocks = doubleNewlineBlocks.map(b => ({ text: b, secHint: null }));
       }
@@ -6186,13 +6441,16 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       // 4. Tách dòng Đáp án: ... nếu có (hoặc lấy từ Bảng đáp án cuối đề)
       let explicitAns = null;
-      const ansLineMatch = mainContent.match(/(?:^|\n)\s*(?:Đáp\s*án(?:\s*đúng)?|Đ\/A)\s*[:\-]?\s*([^\n]+)/i);
+      const ansLineMatch = mainContent.match(/(?:^|\n)\s*(?:Đáp\s*án(?:\s*đúng)?|Đ\/A|Chọn(?:\s*đáp\s*án)?|Key)\s*[:\-]?\s*([^\n]+)/i);
       if (ansLineMatch) {
         explicitAns = ansLineMatch[1].trim();
         mainContent = mainContent.substring(0, ansLineMatch.index).trim();
       } else if (footerAnswerMap[qNum]) {
         explicitAns = footerAnswerMap[qNum];
+      } else if (footerShortAnswerMap[qNum]) {
+        explicitAns = footerShortAnswerMap[qNum];
       }
+      const footerDSArr = footerDSAnswerMap[qNum] || null;
 
       const cleanQText = (str) => {
         return (str || '')
@@ -6242,9 +6500,10 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       const hasUpperABCD = /(?:^|\n)\s*[*]?\s*[A-D]\s*[.:)]\s+/.test(cleanDSContentForMatch);
       const hasDSInlineMarkers = dsMatchesAny.some(m => /\((?:Đ|S|Đúng|Sai)\)|\[(?:Đ|S|Đúng|Sai)\]/i.test(m[0]));
 
-      // Kiểm tra thêm trường hợp Đúng/Sai 2 lựa chọn (A. Đúng / B. Sai) hoặc từng dòng phát biểu trong bảng PHẦN Đúng/Sai
-      const twoOptDSMatch = [...cleanDSContentForMatch.matchAll(/(?:^|\n)\s*([*]?)\s*([A-B])\s*[.:)]\s*(Đúng|Sai|True|False)\b/gi)];
-      const isTwoOptTrueFalse = twoOptDSMatch.length === 2 &&
+      // Kiểm tra thêm trường hợp Đúng/Sai 2 lựa chọn (A. Đúng / B. Sai) — chỉ áp dụng khi KHÔNG có phương án C, D và nội dung lựa chọn chỉ là Đúng/Sai
+      const twoOptDSMatch = [...cleanDSContentForMatch.matchAll(/(?:^|\n)\s*([*]?)\s*([A-B])\s*[.:)]\s*(Đúng|Sai|True|False)\s*(?=\n|$)/gi)];
+      const hasOptCD = /(?:^|\n)\s*[*]?\s*[C-D]\s*[.:)]\s+\S/.test(cleanDSContentForMatch);
+      const isTwoOptTrueFalse = !hasOptCD && twoOptDSMatch.length === 2 &&
         twoOptDSMatch[0][3].toLowerCase() !== twoOptDSMatch[1][3].toLowerCase();
 
       let dsTableRowItems = [];
@@ -6265,6 +6524,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         if (isTwoOptTrueFalse) {
           const stemOnly = cleanDSContentForMatch.split('\n')[0] || '';
           const starredTrue = twoOptDSMatch.some(m => m[1] === '*' && /đúng|true/i.test(m[3]));
+          const starredFalse = twoOptDSMatch.some(m => m[1] === '*' && /sai|false/i.test(m[3]));
+          const hasExplicitDS = Boolean(explicitAns || starredTrue || starredFalse);
           const ansIsTrue = explicitAns ? /^(?:Đ|ĐÚNG|TRUE|A)/i.test(explicitAns.trim()) : starredTrue;
           parsedList.push({
             id: 'q_import_' + Date.now() + '_' + idx,
@@ -6275,6 +6536,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
             score: 1.0,
             questionText: cleanQText(stemOnly),
             items: [{ text: cleanQText(stemOnly), isCorrect: ansIsTrue }],
+            hasExplicitKey: hasExplicitDS,
+            answerSource: hasExplicitDS ? 'file_key' : 'pending_ai',
             explanation,
             checked: true
           });
@@ -6286,17 +6549,24 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
         const splitPos = usedMatches.length > 0 ? cleanDSContentForMatch.indexOf(usedMatches[0][0]) : -1;
         const rawStem = splitPos > 0 ? cleanDSContentForMatch.slice(0, splitPos) : (cleanDSContentForMatch.split('\n')[0] || '');
         const questionText = rawStem.trim() || 'Xác định tính Đúng / Sai của các phát biểu sau:';
+        let matchedItemKeys = 0;
         const items = usedMatches.slice(0, 4).map((m, mIdx) => {
           let itText = String(m[2] || '').trim();
           let isCorrect = mIdx % 2 === 0;
           if (/[[(]\s*(?:S|Sai)\s*[\])]/i.test(itText) || /\s{2,}(?:S|Sai)\s*$/i.test(itText)) {
             isCorrect = false;
+            matchedItemKeys += 1;
             itText = itText.replace(/[[(]\s*(?:S|Sai)\s*[\])]/gi, '').replace(/\s{2,}(?:S|Sai)\s*$/i, '').trim();
           } else if (/[[(]\s*(?:Đ|Đúng)\s*[\])]/i.test(itText) || /\s{2,}(?:Đ|Đúng)\s*$/i.test(itText)) {
             isCorrect = true;
+            matchedItemKeys += 1;
             itText = itText.replace(/[[(]\s*(?:Đ|Đúng)\s*[\])]/gi, '').replace(/\s{2,}(?:Đ|Đúng)\s*$/i, '').trim();
           } else if (parsedDSAnsTokens[mIdx] !== undefined) {
             isCorrect = parsedDSAnsTokens[mIdx];
+            matchedItemKeys += 1;
+          } else if (footerDSArr && footerDSArr[mIdx] !== undefined) {
+            isCorrect = footerDSArr[mIdx];
+            matchedItemKeys += 1;
           }
           itText = itText
             .replace(/^(?:[a-d1-4]\s{3,}|(?:Ý|Mệnh\s*đề)\s*[a-d1-4]\s*[:.)]?\s*)/i, '')
@@ -6304,6 +6574,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
             .trim();
           return { text: itText, isCorrect };
         });
+        const hasDSKey = matchedItemKeys >= Math.max(1, Math.ceil(items.length / 2));
 
         parsedList.push({
           id: 'q_import_' + Date.now() + '_' + idx,
@@ -6314,6 +6585,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           score: 1.0,
           questionText: cleanQText(questionText),
           items,
+          hasExplicitKey: hasDSKey,
+          answerSource: hasDSKey ? 'file_key' : 'pending_ai',
           explanation,
           checked: true
         });
@@ -6336,6 +6609,12 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
         const options = [];
         let correctAnswer = 0;
+        let hasExplicitKey = false;
+        const expLetterM = explicitAns
+          ? String(explicitAns).trim().match(/(?:^|[\s(:.\[])([A-D])(?=$|[\s.):\],;])/i)
+          : null;
+        const expLetter = expLetterM ? expLetterM[1].toUpperCase() : '';
+        const expNorm = explicitAns ? String(explicitAns).trim().toLowerCase().replace(/\s+/g, ' ') : '';
 
         optMatches.forEach((m, oIdx) => {
           const isStarred = m[1] === '*';
@@ -6344,10 +6623,13 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           options.push(optText);
           if (isStarred) {
             correctAnswer = oIdx;
-          } else if (explicitAns) {
-            if (explicitAns.toUpperCase().startsWith(letter)) {
-              correctAnswer = oIdx;
-            }
+            hasExplicitKey = true;
+          } else if (expLetter && expLetter === letter) {
+            correctAnswer = oIdx;
+            hasExplicitKey = true;
+          } else if (!expLetter && expNorm && optText.toLowerCase().replace(/\s+/g, ' ') === expNorm) {
+            correctAnswer = oIdx;
+            hasExplicitKey = true;
           }
         });
 
@@ -6365,6 +6647,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           questionText: cleanQText(questionText),
           options: options.slice(0, 4),
           correctAnswer,
+          hasExplicitKey,
+          answerSource: hasExplicitKey ? 'file_key' : 'pending_ai',
           explanation,
           checked: true
         });
@@ -6388,6 +6672,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
 
       const looksLikeSingleTrueFalseRow = /\s{2,}Đúng\s+Sai\s*$|Đúng\s*\[\s*\]\s*Sai\s*\[\s*\]|[[(]\s*(?:Đúng\s*[\/|]\s*Sai|Đ\s*\/\s*S)\s*[\])]/i.test(cleanedFinalText);
       if ((secHint === 'dung_sai' || looksLikeSingleTrueFalseRow) && !/Tự\s*luận/i.test(cleanedFinalText)) {
+        const hasSingleDSKey = Boolean(/[[(]\s*(?:S|Sai|Đ|Đúng)\s*[\])]/i.test(cleanedFinalText) || explicitAns);
         const isTrueSingle = /[[(]\s*(?:S|Sai)\s*[\])]/i.test(cleanedFinalText) || (explicitAns && /^(?:S|SAI|FALSE)/i.test(explicitAns.trim()))
           ? false
           : true;
@@ -6405,6 +6690,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           score: 1.0,
           questionText: singleCleanStmt,
           items: [{ text: singleCleanStmt, isCorrect: isTrueSingle }],
+          hasExplicitKey: hasSingleDSKey,
+          answerSource: hasSingleDSKey ? 'file_key' : 'pending_ai',
           explanation,
           checked: true
         });
@@ -6419,6 +6706,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           questionText: cleanedFinalText,
           correctAnswer: explicitAns || '',
           correctAnswerText: explicitAns || '',
+          hasExplicitKey: Boolean(explicitAns),
+          answerSource: explicitAns ? 'file_key' : 'pending_ai',
           explanation,
           checked: true
         });
@@ -6431,6 +6720,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           difficulty,
           score: 1.0,
           questionText: cleanedFinalText,
+          hasExplicitKey: true,
+          answerSource: 'essay',
           explanation: explanation || 'Hướng dẫn chấm bài tự luận',
           checked: true
         });
@@ -6496,11 +6787,13 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           { text: optC || 'Ý c', isCorrect: true },
           { text: optD || 'Ý d', isCorrect: false }
         ];
-        if (rawCorrect.includes('/') || rawCorrect.includes(',')) {
-          const parts = rawCorrect.split(/[/,]/).map(p => p.trim().toUpperCase());
-          parts.forEach((p, pIdx) => {
+        const dsMatches = [...rawCorrect.matchAll(/(?:^|[\s,;\/\-|a-d1-4.:)]+)(ĐÚNG|SAI|TRUE|FALSE|Đ|S|1|0)(?=$|[\s,;\/\-|])/gi)];
+        const hasExcelDSKey = dsMatches.length >= 2;
+        if (hasExcelDSKey) {
+          dsMatches.forEach((m, pIdx) => {
             if (subItems[pIdx]) {
-              subItems[pIdx].isCorrect = (p === 'Đ' || p === 'D' || p === 'TRUE' || p === '1');
+              const tok = m[1].toUpperCase();
+              subItems[pIdx].isCorrect = (tok === 'Đ' || tok === 'ĐÚNG' || tok === 'TRUE' || tok === '1');
             }
           });
         }
@@ -6512,10 +6805,13 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           difficulty,
           questionText: String(qText).trim(),
           items: subItems,
+          hasExplicitKey: hasExcelDSKey,
+          answerSource: hasExcelDSKey ? 'file_key' : 'pending_ai',
           explanation,
           checked: true
         });
       } else if (type === 'tra_loi_ngan') {
+        const hasShortKey = Boolean(rawCorrect);
         parsedList.push({
           id: 'q_import_' + Date.now() + '_' + idx,
           subjectId: defaultSubjectId,
@@ -6523,7 +6819,10 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           type: 'tra_loi_ngan',
           difficulty,
           questionText: String(qText).trim(),
-          correctAnswer: rawCorrect || optA || 'Đáp án ngắn',
+          correctAnswer: rawCorrect || optA || '',
+          correctAnswerText: rawCorrect || optA || '',
+          hasExplicitKey: hasShortKey,
+          answerSource: hasShortKey ? 'file_key' : 'pending_ai',
           explanation,
           checked: true
         });
@@ -6535,22 +6834,35 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           type: 'tu_luan',
           difficulty,
           questionText: String(qText).trim(),
+          hasExplicitKey: true,
+          answerSource: 'essay',
           explanation: explanation || rawCorrect || 'Hướng dẫn chấm bài tự luận',
           checked: true
         });
       } else {
-        let correctIdx = 0;
-        const upperCorrect = rawCorrect.toUpperCase();
-        if (upperCorrect.startsWith('B') || upperCorrect === '1') correctIdx = 1;
-        else if (upperCorrect.startsWith('C') || upperCorrect === '2') correctIdx = 2;
-        else if (upperCorrect.startsWith('D') || upperCorrect === '3') correctIdx = 3;
-
         const options = [
           String(optA || 'Lựa chọn A').trim(),
           String(optB || 'Lựa chọn B').trim(),
           String(optC || 'Lựa chọn C').trim(),
           String(optD || 'Lựa chọn D').trim()
         ];
+        let correctIdx = 0;
+        let hasMcqKey = false;
+        const letterM = rawCorrect.match(/(?:^|[\s(:.\[])([A-D])(?=$|[\s.):\],;])/i);
+        if (letterM) {
+          correctIdx = letterM[1].toUpperCase().charCodeAt(0) - 65;
+          hasMcqKey = true;
+        } else if (/^[0-3]$/.test(rawCorrect)) {
+          correctIdx = parseInt(rawCorrect, 10);
+          hasMcqKey = true;
+        } else if (rawCorrect) {
+          const normRaw = rawCorrect.toLowerCase().replace(/\s+/g, ' ');
+          const textMatchIdx = options.findIndex(o => o.toLowerCase().replace(/\s+/g, ' ') === normRaw);
+          if (textMatchIdx !== -1) {
+            correctIdx = textMatchIdx;
+            hasMcqKey = true;
+          }
+        }
 
         parsedList.push({
           id: 'q_import_' + Date.now() + '_' + idx,
@@ -6561,6 +6873,8 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           questionText: String(qText).trim(),
           options,
           correctAnswer: correctIdx,
+          hasExplicitKey: hasMcqKey,
+          answerSource: hasMcqKey ? 'file_key' : 'pending_ai',
           explanation,
           checked: true
         });
@@ -6762,17 +7076,30 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
       }
 
       const selectedCount = parsedQuestions.filter(q => q.checked).length;
+      const ansSummary = this._summarizeAnswerSources(parsedQuestions);
       countBadge.innerHTML = `Đã chọn <span style="color:#0284c7; font-weight:800;">${selectedCount}</span> / ${parsedQuestions.length} câu hỏi`;
 
+      const ansParts = [
+        ansSummary.fileKeyCount ? `<span style="color:#15803d;font-weight:700;">✅ ${ansSummary.fileKeyCount} từ tệp</span>` : '',
+        ansSummary.aiCount ? `<span style="color:#1d4ed8;font-weight:700;">🤖 ${ansSummary.aiCount} AI nhận diện</span>` : '',
+        ansSummary.unverifiedCount ? `<span style="color:#b45309;font-weight:700;">⚠️ ${ansSummary.unverifiedCount} cần GV kiểm tra</span>` : ''
+      ].filter(Boolean).join(' • ');
+
       previewArea.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; background:#e0f2fe; padding:0.65rem 1rem; border-radius:10px; border:1px solid #bae6fd; position:sticky; top:0; z-index:5;">
-          <div style="font-weight:700; color:#0369a1; font-size:0.88rem; display:flex; align-items:center; gap:0.4rem;">
-            <span>🎉</span> Đã phân tích thành công ${parsedQuestions.length} câu hỏi từ file!
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; background:#e0f2fe; padding:0.65rem 1rem; border-radius:10px; border:1px solid #bae6fd; position:sticky; top:0; z-index:5;">
+          <div>
+            <div style="font-weight:700; color:#0369a1; font-size:0.88rem; display:flex; align-items:center; gap:0.4rem;">
+              <span>🎉</span> Đã phân tích thành công ${parsedQuestions.length} câu hỏi từ file!
+            </div>
+            ${ansParts ? `<div style="font-size:0.76rem; color:#334155; margin-top:0.2rem;">Nhận diện đáp án: ${ansParts} • <em style="color:#475569;">(Bấm trực tiếp vào đáp án bên dưới để chỉnh nếu cần)</em></div>` : ''}
           </div>
-          <label style="font-size:0.82rem; font-weight:700; color:#0284c7; display:flex; align-items:center; gap:0.35rem; cursor:pointer;">
-            <input type="checkbox" id="chk-import-select-all" ${selectedCount === parsedQuestions.length ? 'checked' : ''} style="width:16px; height:16px; accent-color:#0284c7;">
-            <span>Chọn tất cả</span>
-          </label>
+          <div style="display:flex; align-items:center; gap:0.6rem;">
+            <button type="button" id="btn-imp-ai-key" style="background:#ffffff; color:#1d4ed8; border:1px solid #93c5fd; border-radius:8px; padding:0.25rem 0.55rem; font-size:0.76rem; font-weight:700; cursor:pointer;" title="Nhập Gemini API Key nếu muốn AI giải nâng cao các câu chưa rõ đáp án">🤖 Gemini Key</button>
+            <label style="font-size:0.82rem; font-weight:700; color:#0284c7; display:flex; align-items:center; gap:0.35rem; cursor:pointer;">
+              <input type="checkbox" id="chk-import-select-all" ${selectedCount === parsedQuestions.length ? 'checked' : ''} style="width:16px; height:16px; accent-color:#0284c7;">
+              <span>Chọn tất cả</span>
+            </label>
+          </div>
         </div>
 
         <div style="display:flex; flex-direction:column; gap:0.75rem;">
@@ -6781,20 +7108,25 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
             const isDS = q.type === 'dung_sai';
             const isTLN = q.type === 'tra_loi_ngan';
             const isTL = q.type === 'tu_luan';
+            const srcMeta = this._getAnswerSourceMeta(q);
+            const esc = (s) => this._escapeUploadHtml(s);
 
             let typeBadge = '<span style="background:#e0f2fe; color:#0369a1; padding:0.18rem 0.5rem; border-radius:6px; font-weight:600; font-size:0.75rem;">📝 Nhiều lựa chọn</span>';
             if (isDS) typeBadge = '<span style="background:#fef3c7; color:#b45309; padding:0.18rem 0.5rem; border-radius:6px; font-weight:600; font-size:0.75rem;">⚖️ Đúng - Sai</span>';
             if (isTLN) typeBadge = '<span style="background:#f3e8ff; color:#6b21a8; padding:0.18rem 0.5rem; border-radius:6px; font-weight:600; font-size:0.75rem;">✍️ Trả lời ngắn</span>';
             if (isTL) typeBadge = '<span style="background:#dcfce7; color:#15803d; padding:0.18rem 0.5rem; border-radius:6px; font-weight:600; font-size:0.75rem;">📖 Tự luận</span>';
 
+            const ansSourceBadge = `<span style="background:${srcMeta.bg}; color:${srcMeta.color}; border:1px solid ${srcMeta.border}; padding:0.15rem 0.45rem; border-radius:6px; font-weight:700; font-size:0.73rem;">${srcMeta.label}</span>`;
+
             return `
               <div class="glass-card" style="background:#ffffff; border:1.5px solid ${q.checked ? '#38bdf8' : '#e2e8f0'}; border-radius:12px; padding:0.85rem 1rem; box-shadow:0 2px 8px rgba(0,0,0,0.03); transition:all 0.15s;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem; border-bottom:1px solid #f1f5f9; padding-bottom:0.4rem; flex-wrap:wrap; gap:0.4rem;">
-                  <div style="display:flex; align-items:center; gap:0.5rem;">
+                  <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
                     <input type="checkbox" class="chk-q-item" data-idx="${idx}" ${q.checked ? 'checked' : ''} style="width:17px; height:17px; accent-color:#0284c7; cursor:pointer;">
                     <span style="font-weight:700; color:#1e293b; font-size:0.9rem;">Câu ${idx + 1}:</span>
                     <span style="background:#ede9fe; color:#6d28d9; border:1px solid #ddd6fe; padding:0.15rem 0.45rem; border-radius:6px; font-weight:700; font-size:0.75rem;">Khối ${q.grade || 6}</span>
                     ${typeBadge}
+                    ${ansSourceBadge}
                   </div>
 
                   <div style="display:flex; align-items:center; gap:0.5rem;">
@@ -6810,7 +7142,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
                 </div>
 
                 <div style="font-size:0.88rem; color:#1e293b; font-weight:600; margin-bottom:0.5rem; line-height:1.45;">
-                  ${q.questionText}
+                  ${esc(q.questionText)}
                 </div>
 
                 ${isTN && q.options ? `
@@ -6819,9 +7151,9 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
                       const isCorrect = q.correctAnswer === oIdx;
                       const letter = String.fromCharCode(65 + oIdx);
                       return `
-                        <div style="padding:0.35rem 0.6rem; border-radius:6px; font-size:0.82rem; border:1px solid ${isCorrect ? '#86efac' : '#e2e8f0'}; background:${isCorrect ? '#f0fdf4' : '#f8fafc'}; color:${isCorrect ? '#166534' : '#334155'}; font-weight:${isCorrect ? '700' : '400'}; display:flex; align-items:center; gap:0.35rem;">
-                          <strong>${letter}.</strong> ${opt} ${isCorrect ? '✅' : ''}
-                        </div>
+                        <button type="button" class="imp-opt-pick" data-idx="${idx}" data-opt="${oIdx}" title="Nhấn để chọn ${letter} làm đáp án đúng" style="text-align:left; cursor:pointer; padding:0.35rem 0.6rem; border-radius:6px; font-size:0.82rem; border:1px solid ${isCorrect ? '#86efac' : '#e2e8f0'}; background:${isCorrect ? '#f0fdf4' : '#f8fafc'}; color:${isCorrect ? '#166534' : '#334155'}; font-weight:${isCorrect ? '700' : '400'}; display:flex; align-items:center; gap:0.35rem;">
+                          <strong>${letter}.</strong> <span>${esc(opt)}</span> ${isCorrect ? '✅' : ''}
+                        </button>
                       `;
                     }).join('')}
                   </div>
@@ -6832,11 +7164,11 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
                     ${q.items.map((it, itIdx) => {
                       const letter = String.fromCharCode(97 + itIdx);
                       return `
-                        <div style="padding:0.3rem 0.55rem; border-radius:6px; font-size:0.82rem; border:1px solid #e2e8f0; background:#f8fafc; display:flex; justify-content:space-between; align-items:center;">
-                          <span><strong>${letter})</strong> ${it.text}</span>
-                          <span style="font-size:0.75rem; font-weight:700; padding:0.15rem 0.45rem; border-radius:4px; background:${it.isCorrect ? '#dcfce7' : '#fee2e2'}; color:${it.isCorrect ? '#15803d' : '#b91c1c'};">
+                        <div style="padding:0.3rem 0.55rem; border-radius:6px; font-size:0.82rem; border:1px solid #e2e8f0; background:#f8fafc; display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                          <span><strong>${letter})</strong> ${esc(it.text)}</span>
+                          <button type="button" class="imp-ds-toggle" data-idx="${idx}" data-item="${itIdx}" title="Nhấn để đổi Đúng/Sai" style="cursor:pointer; border:none; font-size:0.75rem; font-weight:700; padding:0.15rem 0.45rem; border-radius:4px; background:${it.isCorrect ? '#dcfce7' : '#fee2e2'}; color:${it.isCorrect ? '#15803d' : '#b91c1c'};">
                             ${it.isCorrect ? '✅ Đúng' : '❌ Sai'}
-                          </span>
+                          </button>
                         </div>
                       `;
                     }).join('')}
@@ -6844,14 +7176,15 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
                 ` : ''}
 
                 ${isTLN ? `
-                  <div style="background:#f3e8ff; border:1px solid #d8b4fe; padding:0.35rem 0.6rem; border-radius:6px; font-size:0.82rem; color:#6b21a8; font-weight:600; margin-bottom:0.4rem;">
-                    🎯 Đáp án: ${q.correctAnswer}
+                  <div style="background:#f3e8ff; border:1px solid #d8b4fe; padding:0.35rem 0.6rem; border-radius:6px; font-size:0.82rem; color:#6b21a8; font-weight:600; margin-bottom:0.4rem; display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                    <span>🎯 Đáp án:</span>
+                    <input type="text" class="imp-tln-ans" data-idx="${idx}" value="${esc(q.correctAnswerText || q.correctAnswer || '')}" style="flex:1; min-width:140px; padding:0.2rem 0.45rem; border:1px solid #c084fc; border-radius:5px; font-size:0.82rem; background:#fff; color:#4c1d95;">
                   </div>
                 ` : ''}
 
                 ${q.explanation ? `
                   <div style="background:#f1f5f9; border:1px solid #e2e8f0; padding:0.35rem 0.6rem; border-radius:6px; font-size:0.8rem; color:#475569;">
-                    💡 Lời giải: ${q.explanation}
+                    💡 Lời giải: ${esc(q.explanation)}
                   </div>
                 ` : ''}
 
@@ -6860,6 +7193,20 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           }).join('')}
         </div>
       `;
+
+      const aiKeyBtn = previewArea.querySelector('#btn-imp-ai-key');
+      if (aiKeyBtn) {
+        aiKeyBtn.onclick = async () => {
+          const targetGrade = parseInt(modal.querySelector('#import-q-grade')?.value || '6', 10) || 6;
+          const targetSub = modal.querySelector('#import-q-subject')?.value || curSubId;
+          const aiRes = await this._configureGeminiKeyAndRedetect(parsedQuestions, targetGrade, targetSub);
+          if (aiRes && Array.isArray(aiRes.questions)) {
+            parsedQuestions = aiRes.questions;
+            updatePreviewUI();
+            this.showToast('✅ Đã cập nhật nhận diện đáp án bằng AI!');
+          }
+        };
+      }
 
       // Select all handler
       const chkAll = previewArea.querySelector('#chk-import-select-all');
@@ -6878,6 +7225,48 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           if (parsedQuestions[idx]) {
             parsedQuestions[idx].checked = e.target.checked;
             updatePreviewUI();
+          }
+        };
+      });
+
+      // Manual MCQ option pick
+      previewArea.querySelectorAll('.imp-opt-pick').forEach(btn => {
+        btn.onclick = () => {
+          const idx = parseInt(btn.getAttribute('data-idx'), 10);
+          const oIdx = parseInt(btn.getAttribute('data-opt'), 10);
+          if (parsedQuestions[idx] && Number.isFinite(oIdx)) {
+            parsedQuestions[idx].correctAnswer = oIdx;
+            parsedQuestions[idx].hasExplicitKey = true;
+            parsedQuestions[idx].answerSource = 'file_key';
+            updatePreviewUI();
+          }
+        };
+      });
+
+      // Manual Đúng/Sai toggle
+      previewArea.querySelectorAll('.imp-ds-toggle').forEach(btn => {
+        btn.onclick = () => {
+          const idx = parseInt(btn.getAttribute('data-idx'), 10);
+          const itIdx = parseInt(btn.getAttribute('data-item'), 10);
+          const item = parsedQuestions[idx]?.items?.[itIdx];
+          if (item) {
+            item.isCorrect = !item.isCorrect;
+            parsedQuestions[idx].hasExplicitKey = true;
+            parsedQuestions[idx].answerSource = 'file_key';
+            updatePreviewUI();
+          }
+        };
+      });
+
+      // Manual short-answer input
+      previewArea.querySelectorAll('.imp-tln-ans').forEach(inp => {
+        inp.onchange = () => {
+          const idx = parseInt(inp.getAttribute('data-idx'), 10);
+          if (parsedQuestions[idx]) {
+            parsedQuestions[idx].correctAnswer = inp.value;
+            parsedQuestions[idx].correctAnswerText = inp.value;
+            parsedQuestions[idx].hasExplicitKey = Boolean(String(inp.value || '').trim());
+            parsedQuestions[idx].answerSource = parsedQuestions[idx].hasExplicitKey ? 'file_key' : 'unverified';
           }
         };
       });
@@ -6957,7 +7346,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
     dropArea.onclick = () => fileInput.click();
     fileInput.onchange = (e) => {
       if (e.target.files && e.target.files[0]) {
-        processFile(e.target.files[0]);
+        return processFile(e.target.files[0]);
       }
     };
 
@@ -7014,8 +7403,11 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           options: q.options || ['Lựa chọn A', 'Lựa chọn B', 'Lựa chọn C', 'Lựa chọn D'],
           optionImages: ['', '', '', ''],
           correctAnswer: q.correctAnswer !== undefined ? q.correctAnswer : 0,
+          correctAnswerText: q.correctAnswerText || (q.type === 'tra_loi_ngan' ? String(q.correctAnswer || '') : ''),
           items: q.items || null,
           explanation: q.explanation || '',
+          hasExplicitKey: Boolean(q.hasExplicitKey),
+          answerSource: q.answerSource || (q.hasExplicitKey ? 'file_key' : 'ai_detected'),
           approved: true
         };
 
@@ -23005,41 +23397,147 @@ render_ai_geometry(dom) {
           return;
         }
 
-        const cTN = extracted.filter(q => (q.type || 'trac_nghiem') === 'trac_nghiem').length;
-        const cDS = extracted.filter(q => q.type === 'dung_sai').length;
-        const cTLN = extracted.filter(q => q.type === 'tra_loi_ngan').length;
-        const cTL = extracted.filter(q => q.type === 'tu_luan').length;
-        const parts = [
-          cTN ? `${cTN} TNKQ` : '',
-          cDS ? `${cDS} Đúng/Sai` : '',
-          cTLN ? `${cTLN} TL ngắn` : '',
-          cTL ? `${cTL} Tự luận` : ''
-        ].filter(Boolean).join(' • ');
-        const escapeHtmlSafe = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const q1Sample = escapeHtmlSafe(extracted[0].questionText || '').slice(0, 110);
-        const typeTagMap = { trac_nghiem: 'TNKQ', dung_sai: 'Đúng/Sai', tra_loi_ngan: 'TL ngắn', tu_luan: 'Tự luận' };
-        const qListPreview = extracted.map((qItem, qi) => {
-          const tLabel = typeTagMap[qItem.type || 'trac_nghiem'] || 'TNKQ';
-          const qShort = escapeHtmlSafe(qItem.questionText || '').replace(/\s+/g, ' ').slice(0, 95);
-          return `<div style="padding:0.2rem 0;border-bottom:1px dashed #e2e8f0;"><strong>Câu ${qi + 1} [${tLabel}]:</strong> ${qShort}${qShort.length >= 95 ? '...' : ''}</div>`;
-        }).join('');
-        const rawSnippet = escapeHtmlSafe(String(result.rawText || '').slice(0, 8000));
+        const rawSnippet = this._escapeUploadHtml(String(result.rawText || '').slice(0, 8000));
+        const renderRandomFileStatus = () => {
+          const list = parsedQuestionsFromFile;
+          const cTN = list.filter(q => (q.type || 'trac_nghiem') === 'trac_nghiem').length;
+          const cDS = list.filter(q => q.type === 'dung_sai').length;
+          const cTLN = list.filter(q => q.type === 'tra_loi_ngan').length;
+          const cTL = list.filter(q => q.type === 'tu_luan').length;
+          const parts = [
+            cTN ? `${cTN} TNKQ` : '',
+            cDS ? `${cDS} Đúng/Sai` : '',
+            cTLN ? `${cTLN} TL ngắn` : '',
+            cTL ? `${cTL} Tự luận` : ''
+          ].filter(Boolean).join(' • ');
+
+          const ansSum = this._summarizeAnswerSources(list);
+          const ansStatParts = [
+            ansSum.fileKeyCount ? `<span style="color:#15803d;font-weight:700;">✅ ${ansSum.fileKeyCount} từ tệp</span>` : '',
+            ansSum.aiCount ? `<span style="color:#1d4ed8;font-weight:700;">🤖 ${ansSum.aiCount} AI nhận diện</span>` : '',
+            ansSum.unverifiedCount ? `<span style="color:#b45309;font-weight:700;">⚠️ ${ansSum.unverifiedCount} cần kiểm tra</span>` : ''
+          ].filter(Boolean).join(' • ');
+
+          const q1 = list[0];
+          const q1Meta = this._getAnswerSourceMeta(q1);
+          const q1AnsText = (q1.type || 'trac_nghiem') === 'trac_nghiem'
+            ? `Đáp án: ${String.fromCharCode(65 + (Number(q1.correctAnswer) || 0))}`
+            : (q1.type === 'dung_sai' && Array.isArray(q1.items)
+              ? q1.items.map((it, ii) => `${String.fromCharCode(97 + ii)}:${it.isCorrect ? 'Đ' : 'S'}`).join(' ')
+              : (q1.type === 'tra_loi_ngan' ? `ĐA: ${this._escapeUploadHtml(q1.correctAnswerText || q1.correctAnswer || '')}` : 'Tự luận'));
+
+          const typeTagMap = { trac_nghiem: 'TNKQ', dung_sai: 'Đúng/Sai', tra_loi_ngan: 'TL ngắn', tu_luan: 'Tự luận' };
+          const qListPreview = list.map((qItem, qi) => {
+            const qt = qItem.type || 'trac_nghiem';
+            const tLabel = typeTagMap[qt] || 'TNKQ';
+            const meta = this._getAnswerSourceMeta(qItem);
+            const qShort = this._escapeUploadHtml(qItem.questionText || '').replace(/\s+/g, ' ').slice(0, 88);
+            let ansCtrl = '';
+            if (qt === 'trac_nghiem') {
+              const opts = Array.isArray(qItem.options) ? qItem.options : [];
+              const curAns = Number.isFinite(Number(qItem.correctAnswer)) ? Number(qItem.correctAnswer) : 0;
+              ansCtrl = `<select class="rand-file-q-ans-sel" data-idx="${qi}" style="font-size:0.72rem;padding:0.12rem 0.3rem;border:1px solid #cbd5e1;border-radius:4px;background:#fff;max-width:135px;font-weight:700;color:#0f172a;">
+                ${[0, 1, 2, 3].slice(0, Math.max(2, opts.length || 4)).map(oIdx => {
+                  const lt = String.fromCharCode(65 + oIdx);
+                  const optShort = this._escapeUploadHtml(opts[oIdx] || '').slice(0, 18);
+                  return `<option value="${oIdx}" ${curAns === oIdx ? 'selected' : ''}>${lt}${optShort ? '. ' + optShort : ''}</option>`;
+                }).join('')}
+              </select>`;
+            } else if (qt === 'dung_sai' && Array.isArray(qItem.items)) {
+              ansCtrl = `<span style="display:inline-flex;gap:0.2rem;flex-wrap:wrap;">
+                ${qItem.items.map((it, ii) => {
+                  const lt = String.fromCharCode(97 + ii);
+                  return `<button type="button" class="rand-file-ds-pill" data-idx="${qi}" data-item="${ii}" style="cursor:pointer;border:1px solid ${it.isCorrect ? '#86efac' : '#fca5a5'};background:${it.isCorrect ? '#dcfce7' : '#fee2e2'};color:${it.isCorrect ? '#15803d' : '#b91c1c'};border-radius:4px;padding:0.08rem 0.3rem;font-size:0.7rem;font-weight:700;">${lt}:${it.isCorrect ? 'Đ' : 'S'}</button>`;
+                }).join('')}
+              </span>`;
+            } else if (qt === 'tra_loi_ngan') {
+              ansCtrl = `<input type="text" class="rand-file-tln-inp" data-idx="${qi}" value="${this._escapeUploadHtml(qItem.correctAnswerText || qItem.correctAnswer || '')}" placeholder="Đáp án" style="width:80px;font-size:0.72rem;padding:0.1rem 0.3rem;border:1px solid #c084fc;border-radius:4px;">`;
+            }
+            return `<div style="padding:0.28rem 0;border-bottom:1px dashed #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+              <div style="flex:1;min-width:190px;"><strong>Câu ${qi + 1} [${tLabel}]:</strong> ${qShort}${qShort.length >= 88 ? '...' : ''}</div>
+              <div style="display:flex;align-items:center;gap:0.35rem;flex-shrink:0;">
+                <span style="background:${meta.bg};color:${meta.color};border:1px solid ${meta.border};border-radius:4px;padding:0.08rem 0.35rem;font-size:0.68rem;font-weight:700;">${meta.label}</span>
+                ${ansCtrl}
+              </div>
+            </div>`;
+          }).join('');
+
+          const wasOpen = Boolean(statusDiv.querySelector('#rand-file-preview-details')?.open);
+          statusDiv.innerHTML = `
+            <div style="text-align:left;background:#f0fdf4;border:1px solid #86efac;padding:0.65rem 0.85rem;border-radius:10px;color:#166534;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+                <div>✅ Đã đọc chuẩn Unicode <strong>${list.length} câu hỏi</strong> từ "<strong>${this._escapeUploadHtml(file.name)}</strong>" ${parts ? `(${parts})` : ''}</div>
+                <button type="button" id="btn-rand-file-ai-key" style="background:#ffffff;color:#1d4ed8;border:1px solid #93c5fd;border-radius:6px;padding:0.15rem 0.5rem;font-size:0.72rem;font-weight:700;cursor:pointer;" title="Nhập Gemini API Key nếu muốn AI giải nâng cao các câu chưa có đáp án">🤖 Nhập Gemini Key (tùy chọn)</button>
+              </div>
+              ${ansStatParts ? `<div style="font-size:0.76rem;color:#334155;margin-top:0.25rem;">Nhận diện đáp án: ${ansStatParts}</div>` : ''}
+              <div style="font-size:0.78rem;color:#334155;margin-top:0.35rem;background:#fff;padding:0.35rem 0.55rem;border-radius:6px;border:1px solid #dcfce7;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.35rem;">
+                <span>👀 <em>Xem trước Câu 1:</em> ${this._escapeUploadHtml(q1.questionText || '').slice(0, 95)}${(q1.questionText || '').length > 95 ? '...' : ''}</span>
+                <span style="font-size:0.72rem;font-weight:700;background:${q1Meta.bg};color:${q1Meta.color};border:1px solid ${q1Meta.border};border-radius:5px;padding:0.1rem 0.4rem;">${q1Meta.label} • ${q1AnsText}</span>
+              </div>
+              <details id="rand-file-preview-details" ${wasOpen ? 'open' : ''} style="margin-top:0.4rem;font-size:0.76rem;color:#1e293b;">
+                <summary style="cursor:pointer;font-weight:700;color:#0369a1;user-select:none;">🔎 Kiểm tra & chỉnh sửa đáp án toàn bộ ${list.length} câu</summary>
+                <div style="max-height:190px;overflow-y:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:0.4rem 0.6rem;margin-top:0.35rem;line-height:1.4;">
+                  ${qListPreview}
+                </div>
+                ${rawSnippet ? `<pre style="max-height:110px;overflow-y:auto;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.4rem;margin-top:0.3rem;font-size:0.7rem;white-space:pre-wrap;word-break:break-word;color:#475569;">${rawSnippet}</pre>` : ''}
+              </details>
+            </div>`;
+
+          const aiBtn = statusDiv.querySelector('#btn-rand-file-ai-key');
+          if (aiBtn) {
+            aiBtn.onclick = async () => {
+              const gNum = parseInt(modal.querySelector('#rand-file-grade')?.value || '6', 10) || 6;
+              const aiRes = await this._configureGeminiKeyAndRedetect(parsedQuestionsFromFile, gNum, subjectId);
+              if (aiRes && Array.isArray(aiRes.questions)) {
+                parsedQuestionsFromFile = aiRes.questions;
+                renderRandomFileStatus();
+                this.showToast('✅ Đã cập nhật nhận diện đáp án bằng AI!');
+              }
+            };
+          }
+          statusDiv.querySelectorAll('.rand-file-q-ans-sel').forEach(sel => {
+            sel.onchange = () => {
+              const qi = parseInt(sel.getAttribute('data-idx'), 10);
+              if (parsedQuestionsFromFile[qi]) {
+                parsedQuestionsFromFile[qi].correctAnswer = parseInt(sel.value, 10) || 0;
+                parsedQuestionsFromFile[qi].hasExplicitKey = true;
+                parsedQuestionsFromFile[qi].answerSource = 'file_key';
+                const detailsEl = statusDiv.querySelector('#rand-file-preview-details');
+                if (detailsEl) detailsEl.open = true;
+                renderRandomFileStatus();
+              }
+            };
+          });
+          statusDiv.querySelectorAll('.rand-file-ds-pill').forEach(btn => {
+            btn.onclick = () => {
+              const qi = parseInt(btn.getAttribute('data-idx'), 10);
+              const ii = parseInt(btn.getAttribute('data-item'), 10);
+              const item = parsedQuestionsFromFile[qi]?.items?.[ii];
+              if (item) {
+                item.isCorrect = !item.isCorrect;
+                parsedQuestionsFromFile[qi].hasExplicitKey = true;
+                parsedQuestionsFromFile[qi].answerSource = 'file_key';
+                const detailsEl = statusDiv.querySelector('#rand-file-preview-details');
+                if (detailsEl) detailsEl.open = true;
+                renderRandomFileStatus();
+              }
+            };
+          });
+          statusDiv.querySelectorAll('.rand-file-tln-inp').forEach(inp => {
+            inp.onchange = () => {
+              const qi = parseInt(inp.getAttribute('data-idx'), 10);
+              if (parsedQuestionsFromFile[qi]) {
+                parsedQuestionsFromFile[qi].correctAnswer = inp.value;
+                parsedQuestionsFromFile[qi].correctAnswerText = inp.value;
+                parsedQuestionsFromFile[qi].hasExplicitKey = Boolean(String(inp.value || '').trim());
+                parsedQuestionsFromFile[qi].answerSource = parsedQuestionsFromFile[qi].hasExplicitKey ? 'file_key' : 'unverified';
+              }
+            };
+          });
+        };
 
         syncFileCountUI(false);
-        statusDiv.innerHTML = `
-          <div style="text-align:left;background:#f0fdf4;border:1px solid #86efac;padding:0.65rem 0.85rem;border-radius:10px;color:#166534;">
-            <div>✅ Đã đọc chuẩn Unicode <strong>${extracted.length} câu hỏi</strong> từ "<strong>${file.name}</strong>" ${parts ? `(${parts})` : ''}</div>
-            <div style="font-size:0.78rem;color:#334155;margin-top:0.35rem;background:#fff;padding:0.35rem 0.55rem;border-radius:6px;border:1px solid #dcfce7;">
-              👀 <em>Xem trước Câu 1:</em> ${q1Sample}${q1Sample.length >= 110 ? '...' : ''}
-            </div>
-            <details style="margin-top:0.4rem;font-size:0.76rem;color:#1e293b;">
-              <summary style="cursor:pointer;font-weight:700;color:#0369a1;user-select:none;">🔎 Kiểm tra toàn bộ ${extracted.length} câu & nội dung đọc được</summary>
-              <div style="max-height:150px;overflow-y:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:0.4rem 0.6rem;margin-top:0.35rem;line-height:1.4;">
-                ${qListPreview}
-              </div>
-              ${rawSnippet ? `<pre style="max-height:110px;overflow-y:auto;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.4rem;margin-top:0.3rem;font-size:0.7rem;white-space:pre-wrap;word-break:break-word;color:#475569;">${rawSnippet}</pre>` : ''}
-            </details>
-          </div>`;
+        renderRandomFileStatus();
         this.showToast(`✅ Đã đọc thành công ${extracted.length} câu hỏi từ "${file.name}"!`);
       } catch (err) {
         parsedQuestionsFromFile = [];
