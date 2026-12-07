@@ -1632,7 +1632,7 @@ function attachRenderMethods(LMSApp) {
                 `).join('')}
               </div>
 
-              <input type="number" id="ai-input-score-val" step="0.1" min="0" max="10" placeholder="Nhập điểm (0 - 10)" style="width: 100%; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1.5px solid #cbd5e1; font-weight: 800; font-size: 1rem; color: #0f172a; margin-bottom: 0.85rem; outline: none; box-sizing: border-box;">
+              <input type="number" id="ai-input-score-val" step="any" min="0" max="10" placeholder="Nhập điểm (0 - 10)" style="width: 100%; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1.5px solid #cbd5e1; font-weight: 800; font-size: 1rem; color: #0f172a; margin-bottom: 0.85rem; outline: none; box-sizing: border-box;">
 
               <button id="btn-submit-ai-score" style="width: 100%; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color: #ffffff; border: none; padding: 0.75rem; border-radius: 12px; font-weight: 900; font-size: 0.9rem; cursor: pointer; box-shadow: 0 4px 14px rgba(37,99,235,0.3); display: flex; align-items: center; justify-content: center; gap: 0.4rem;">
                 <span>💾 ĐẨY ĐIỂM VÀO SỔ ĐIỂM THƯỜNG XUYÊN</span>

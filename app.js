@@ -13904,7 +13904,7 @@ render_ai_geometry(dom) {
             </div>
             <div>
               <label style="font-weight:600; font-size:0.82rem; color:#475569; display:block; margin-bottom:0.25rem;">⭐ Điểm số:</label>
-              <input type="number" step="0.1" min="0.1" max="10" id="single-q-score" value="${qObj.score || 0.25}" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid #cbd5e1; font-weight:700; font-size:0.9rem;">
+              <input type="number" step="any" min="0.01" max="10" id="single-q-score" value="${qObj.score !== undefined && qObj.score !== null && qObj.score !== '' ? qObj.score : 0.25}" style="width:100%; padding:0.5rem; border-radius:6px; border:1px solid #cbd5e1; font-weight:700; font-size:0.9rem;">
             </div>
           </div>
 
@@ -13984,7 +13984,9 @@ render_ai_geometry(dom) {
       qObj.questionText = qModal.querySelector('#single-q-text').value.trim();
       qObj.imageUrl = qModal._qImageUrl || '';
       qObj.difficulty = qModal.querySelector('#single-q-diff').value;
-      qObj.score = parseFloat(qModal.querySelector('#single-q-score').value) || 0.25;
+      const _rawSqScore = String(qModal.querySelector('#single-q-score').value || '').replace(',', '.');
+      const _parsedSqScore = parseFloat(_rawSqScore);
+      qObj.score = (Number.isFinite(_parsedSqScore) && _parsedSqScore > 0) ? _parsedSqScore : 0.25;
 
       if (qType === 'trac_nghiem') {
         const opts = Array.from(qModal.querySelectorAll('.single-opt-val')).map(i => i.value.trim());
@@ -15921,7 +15923,7 @@ render_ai_geometry(dom) {
               </div>
               <div>
                 <label style="font-weight:600;font-size:0.82rem;color:#475569;display:block;margin-bottom:0.25rem;">⭐ Điểm số cho câu này:</label>
-                <input type="number" step="0.1" min="0.1" max="10" id="inp-editor-score" value="${editObj?.score||(groupType==='dung_sai'?1.0:groupType==='tu_luan'?2.0:0.25)}" style="width:100%;padding:0.5rem;border-radius:6px;border:1px solid #cbd5e1;font-weight:700;font-size:0.9rem;color:#1e293b;">
+                <input type="number" step="any" min="0.01" max="10" id="inp-editor-score" value="${(editObj?.score !== undefined && editObj?.score !== null && editObj?.score !== '') ? editObj.score : (groupType==='dung_sai'?1.0:groupType==='tu_luan'?2.0:0.25)}" style="width:100%;padding:0.5rem;border-radius:6px;border:1px solid #cbd5e1;font-weight:700;font-size:0.9rem;color:#1e293b;">
               </div>
             </div>
 
@@ -15943,7 +15945,9 @@ render_ai_geometry(dom) {
         e.preventDefault();
         const questionText = qModal.querySelector('#inp-editor-q-text').value.trim();
         const difficulty = qModal.querySelector('#inp-editor-diff').value;
-        const score = parseFloat(qModal.querySelector('#inp-editor-score').value) || 0.25;
+        const _rawEdScore = String(qModal.querySelector('#inp-editor-score').value || '').replace(',', '.');
+        const _parsedEdScore = parseFloat(_rawEdScore);
+        const score = (Number.isFinite(_parsedEdScore) && _parsedEdScore > 0) ? _parsedEdScore : 0.25;
 
         const newQ = {
           id: isEditingQ ? editObj.id : ('q_manual_' + Date.now() + '_' + Math.floor(Math.random()*100)),
@@ -16439,7 +16443,7 @@ render_ai_geometry(dom) {
                 <div style="display:flex;align-items:center;gap:0.6rem;">
                   <label style="font-size:0.82rem;font-weight:600;color:#374151;flex-shrink:0;">Điểm GV chấm:</label>
                   <input type="number" class="inp-essay-score" data-q-idx="${globalIdx}" data-max="${qMaxScore}"
-                    min="0" max="${qMaxScore}" step="0.1" value="${prevScore}"
+                    min="0" max="${qMaxScore}" step="any" value="${prevScore}"
                     style="width:90px;border:2px solid #7c3aed;border-radius:8px;padding:0.35rem 0.6rem;font-size:0.92rem;font-weight:700;text-align:center;color:#5b21b6;outline:none;">
                   <span style="font-size:0.82rem;color:#64748b;">/ ${qMaxScore} điểm</span>
                   <span class="essay-score-badge" data-q-idx="${globalIdx}" style="margin-left:auto;font-size:0.78rem;background:#ede9fe;color:#7c3aed;border-radius:6px;padding:0.2rem 0.5rem;"></span>
@@ -20575,7 +20579,7 @@ render_ai_geometry(dom) {
                       ${s.content ? `<div style="background:#f8fafc; padding:0.6rem; border-radius:6px; font-size:0.85rem; color:#475569; margin-bottom:0.5rem;"><strong>Nội dung nộp:</strong> ${s.content}</div>` : ''}
 
                       <form class="asm-grade-form" data-sub-id="${s.id}" style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap; margin-top:0.5rem; padding-top:0.5rem; border-top:1px solid #f1f5f9;">
-                        <input type="number" class="grade-score-inp" min="0" max="10" step="0.5" value="${s.score !== null ? s.score : ''}" placeholder="Điểm 0-10" required style="width:90px; padding:0.4rem; border-radius:6px; border:1px solid #cbd5e1; font-weight: 400;">
+                        <input type="number" class="grade-score-inp" min="0" max="10" step="any" value="${s.score !== null ? s.score : ''}" placeholder="Điểm 0-10" required style="width:90px; padding:0.4rem; border-radius:6px; border:1px solid #cbd5e1; font-weight: 400;">
                         <input type="text" class="grade-comment-inp" value="${s.comment || ''}" placeholder="Nhập nhận xét của giáo viên..." style="flex:1; padding:0.4rem 0.6rem; border-radius:6px; border:1px solid #cbd5e1; font-size:0.85rem;">
                         <button type="submit" class="btn btn-primary btn-sm" style="background:#10b981; color:#fff; ; font-weight: 400; padding:0.4rem 0.85rem; border-radius:6px; border:none; cursor:pointer;">💾 Lưu điểm</button>
                       </form>
@@ -20717,7 +20721,7 @@ render_ai_geometry(dom) {
                 <strong style="color:#6d28d9; font-size:0.9rem;">📌 Câu ${idx + 1}: ${q.questionText || q.question || ''}</strong>
                 <div style="display:flex; align-items:center; gap:0.3rem; background:#f5f3ff; padding:0.2rem 0.5rem; border-radius:6px; border:1px solid #ddd6fe;">
                   <label style="font-weight: 500; font-size:0.78rem; color:#5b21b6;">🎯 Điểm:</label>
-                  <input type="number" class="custom-q-score-input" data-q-idx="${idx}" min="0.1" max="10" step="0.25" value="${defaultScore}" style="width:68px; padding:0.15rem 0.35rem; border-radius:6px; border:1.5px solid #c4b5fd; font-weight: 500; color:#6d28d9; text-align:center;">
+                  <input type="number" class="custom-q-score-input" data-q-idx="${idx}" min="0.01" max="10" step="any" value="${defaultScore}" style="width:68px; padding:0.15rem 0.35rem; border-radius:6px; border:1.5px solid #c4b5fd; font-weight: 500; color:#6d28d9; text-align:center;">
                   <span style="font-weight: 500; font-size:0.75rem; color:#5b21b6;">đ</span>
                 </div>
               </div>
@@ -24038,7 +24042,7 @@ render_ai_geometry(dom) {
                 <div style="display:flex; align-items:center; gap:0.35rem; background:#f0fdf4; padding:0.25rem 0.6rem; border-radius:8px; border:1px solid #bbf7d0;">
                   <label style="font-weight: 500; font-size:0.78rem; color:#166534;">🎯 Điểm câu này:</label>
                   ${!isReadOnly ? `
-                    <input type="number" class="asm-q-score-input form-control" data-q-idx="${idx}" min="0.1" max="10" step="0.25" value="${defaultScore}" style="width:72px; padding:0.2rem 0.4rem; border-radius:6px; border:1.5px solid #86efac; font-weight: 500; color:#15803d; text-align:center;">
+                    <input type="number" class="asm-q-score-input form-control" data-q-idx="${idx}" min="0.01" max="10" step="any" value="${defaultScore}" style="width:72px; padding:0.2rem 0.4rem; border-radius:6px; border:1.5px solid #86efac; font-weight: 500; color:#15803d; text-align:center;">
                     <span style="font-weight: 500; font-size:0.78rem; color:#166534;">đ</span>
                   ` : `
                     <strong style="color:#15803d; font-size:0.85rem;">${defaultScore}đ</strong>
@@ -29168,7 +29172,7 @@ render_ai_geometry(dom) {
                   <div style="display:flex;align-items:center;gap:0.5rem;">
                     <label style="font-size:0.82rem;font-weight:700;color:#5b21b6;flex-shrink:0;">Điểm GV:</label>
                     <input type="number" class="inp-essay-gm" data-q-idx="${i}" data-max="${qScore}"
-                      min="0" max="${qScore}" step="0.25" value="${earned !== null ? earned : ''}"
+                      min="0" max="${qScore}" step="any" value="${earned !== null ? earned : ''}"
                       style="width:85px;border:2px solid #7c3aed;border-radius:8px;padding:0.3rem 0.5rem;font-size:1rem;font-weight:700;text-align:center;color:#5b21b6;outline:none;">
                     <span style="font-size:0.82rem;color:#64748b;">/ ${qScore} điểm</span>
                     <span class="gm-essay-badge" data-q-idx="${i}" style="margin-left:auto;font-size:0.78rem;background:#ede9fe;color:#7c3aed;border-radius:6px;padding:0.2rem 0.5rem;min-width:40px;text-align:center;"></span>
@@ -32078,7 +32082,7 @@ LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toa
 
               <!-- Score Input & Save Button -->
               <div style="display:flex; gap:0.5rem; margin-bottom:0.4rem;">
-                <input type="number" id="inp-wheel-score" min="0" max="10" step="0.25" placeholder="Ví dụ: 9.5" style="flex:1; padding:0.55rem; border-radius:10px; border:1.5px solid #34d399; background:#0f172a; color:#fff; font-weight:800; font-size:1.05rem; text-align:center; outline:none;">
+                <input type="number" id="inp-wheel-score" min="0" max="10" step="any" placeholder="Ví dụ: 9.5" style="flex:1; padding:0.55rem; border-radius:10px; border:1.5px solid #34d399; background:#0f172a; color:#fff; font-weight:800; font-size:1.05rem; text-align:center; outline:none;">
                 <button id="btn-save-wheel-score" style="background:#10b981; color:#fff; border:none; padding:0.55rem 1.1rem; border-radius:10px; font-weight:800; font-size:0.88rem; cursor:pointer;">
                   💾 Ghi Điểm
                 </button>
@@ -33252,7 +33256,7 @@ LMSApp.prototype.render_ai_picker = function(dom) {
                 `).join('')}
               </div>
 
-              <input type="number" id="ai-input-score-val" step="0.1" min="0" max="10" placeholder="Nhập điểm (0 - 10)" style="width: 100%; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1.5px solid #cbd5e1; font-weight: 800; font-size: 1rem; color: #0f172a; margin-bottom: 0.85rem; outline: none; box-sizing: border-box;">
+              <input type="number" id="ai-input-score-val" step="any" min="0" max="10" placeholder="Nhập điểm (0 - 10)" style="width: 100%; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1.5px solid #cbd5e1; font-weight: 800; font-size: 1rem; color: #0f172a; margin-bottom: 0.85rem; outline: none; box-sizing: border-box;">
 
               <button id="btn-submit-ai-score" style="width: 100%; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color: #ffffff; border: none; padding: 0.75rem; border-radius: 12px; font-weight: 900; font-size: 0.9rem; cursor: pointer; box-shadow: 0 4px 14px rgba(37,99,235,0.3); display: flex; align-items: center; justify-content: center; gap: 0.4rem;">
                 <span>💾 ĐẨY ĐIỂM VÀO SỔ ĐIỂM THƯỜNG XUYÊN</span>
@@ -34053,7 +34057,7 @@ LMSApp.prototype.showGoldMinerModal = function(classId = '6A', subjectId = 'toan
             </div>
 
             <div style="display:flex; gap:0.6rem; margin-bottom:0.6rem;">
-              <input type="number" id="inp-miner-score-val" step="0.1" min="0" max="10" placeholder="Ví dụ: 9.5" style="flex:1; height:42px; padding:0 0.85rem; border-radius:12px; border:1.5px solid #38bdf8; background:#0f172a; color:#fff; font-weight:900; font-size:1.05rem; outline:none;">
+              <input type="number" id="inp-miner-score-val" step="any" min="0" max="10" placeholder="Ví dụ: 9.5" style="flex:1; height:42px; padding:0 0.85rem; border-radius:12px; border:1.5px solid #38bdf8; background:#0f172a; color:#fff; font-weight:900; font-size:1.05rem; outline:none;">
               <button id="btn-miner-save-score" style="background:linear-gradient(135deg,#10b981 0%,#059669 100%); color:#fff; border:none; padding:0 1.25rem; border-radius:12px; font-weight:900; font-size:0.95rem; cursor:pointer; box-shadow:0 4px 14px rgba(16,185,129,0.4); display:flex; align-items:center; gap:0.4rem;">
                 💾 Ghi Điểm
               </button>
