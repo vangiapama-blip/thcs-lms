@@ -515,7 +515,10 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
     }).trim();
   };
 
-  const plainFmt = () => ({ b: false, u: false, hi: false, color: '' });
+  const styleFmtMap = aiAnswerDetector.parseDocxStylesFmtMap ? aiAnswerDetector.parseDocxStylesFmtMap(stylesXmlStr) : {};
+  const plainFmt = () => ({ b: false, i: false, u: false, hi: false, color: '' });
+  const parseFmt = (rPrXml, baseFmt) => aiAnswerDetector.parseDocxRunFmt(rPrXml, baseFmt);
+  const mergeFmt = (a, b) => aiAnswerDetector.mergeDocxRunFmts(a, b);
   const outLines = [];
   const scopeStack = [];
   const skipStack = [];
@@ -546,11 +549,13 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
         }
         return;
       } else if (top.kind === 'tc') {
+        if (top.tcPrDepth > 0 || !/\S/.test(rawText)) return;
         const decoded = decodeXmlEntities(rawText);
         if (decoded) top.lines.push({ text: decoded, chunks: [{ text: decoded, fmt: customFmt || plainFmt() }] });
         return;
       }
     }
+    if (!/\S/.test(rawText)) return;
     const decoded = decodeXmlEntities(rawText);
     if (decoded) outLines.push({ text: decoded, chunks: [{ text: decoded, fmt: customFmt || plainFmt() }] });
   };
@@ -566,7 +571,7 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
           if (top.kind === 'p') {
             if (top.pPrDepth === 0 && top.rPrDepth === 0) pushChunk(tok);
           } else if (top.kind === 'tc') {
-            if (/\S/.test(tok)) pushChunk(tok);
+            if (top.tcPrDepth === 0 && /\S/.test(tok)) pushChunk(tok);
           }
         } else {
           if (/\S/.test(tok)) pushChunk(tok);
@@ -667,7 +672,7 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
       continue;
     }
     if (/^<w:tc\b(?![^>]*\/>)/i.test(tok)) {
-      scopeStack.push({ kind: 'tc', lines: [] });
+      scopeStack.push({ kind: 'tc', lines: [], tcPrDepth: 0, tcPrBuf: '', cellFmt: plainFmt() });
       continue;
     }
     if (/^<\/w:tc>/i.test(tok)) {
@@ -677,7 +682,12 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
       })();
       if (tcIdx !== -1) {
         const finishedTc = scopeStack.splice(tcIdx, scopeStack.length - tcIdx)[0];
-        const cleanedLines = finishedTc.lines.filter(l => l.text.trim().length > 0);
+        const cFmt = finishedTc.cellFmt;
+        const cleanedLines = finishedTc.lines
+          .filter(l => l.text.trim().length > 0)
+          .map(l => (cFmt && (cFmt.hi || cFmt.b || cFmt.color || cFmt.u || cFmt.i))
+            ? { ...l, chunks: (l.chunks || []).map(ch => ({ ...ch, fmt: mergeFmt(cFmt, ch.fmt) })) }
+            : l);
         if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'tr') {
           scopeStack[scopeStack.length - 1].cells.push({ lines: cleanedLines });
         } else {
@@ -686,9 +696,36 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
       }
       continue;
     }
+    if (scopeStack.length > 0 && scopeStack[scopeStack.length - 1].kind === 'tc') {
+      const curTc = scopeStack[scopeStack.length - 1];
+      if (/^<w:tcPr\b(?![^>]*\/>)/i.test(tok)) {
+        curTc.tcPrDepth += 1;
+        curTc.tcPrBuf = '';
+        continue;
+      }
+      if (/^<\/w:tcPr>/i.test(tok)) {
+        if (curTc.tcPrDepth > 0) curTc.tcPrDepth -= 1;
+        if (curTc.tcPrDepth === 0 && curTc.tcPrBuf) {
+          curTc.cellFmt = parseFmt(curTc.tcPrBuf, plainFmt());
+          curTc.tcPrBuf = '';
+        }
+        continue;
+      }
+      if (curTc.tcPrDepth > 0) {
+        curTc.tcPrBuf += tok;
+        continue;
+      }
+    }
 
     if (/^<w:p\b(?![^>]*\/>)/i.test(tok)) {
-      scopeStack.push({ kind: 'p', chunks: [], prefix: '', pPrDepth: 0, pPrBuf: '', rPrDepth: 0, rPrBuf: '', curRunFmt: plainFmt() });
+      let tcBase = plainFmt();
+      for (let si = scopeStack.length - 1; si >= 0; si--) {
+        if (scopeStack[si].kind === 'tc' && scopeStack[si].cellFmt) {
+          tcBase = { ...scopeStack[si].cellFmt };
+          break;
+        }
+      }
+      scopeStack.push({ kind: 'p', chunks: [], prefix: '', pPrDepth: 0, pPrBuf: '', rPrDepth: 0, rPrBuf: '', pBaseFmt: tcBase, curRunFmt: { ...tcBase } });
       continue;
     }
     if (/^<\/w:p>/i.test(tok)) {
@@ -715,7 +752,7 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
         ) {
           const pfx = finished.prefix + ' ';
           paraLines[0].text = pfx + paraLines[0].text;
-          paraLines[0].chunks.unshift({ text: pfx, fmt: plainFmt() });
+          paraLines[0].chunks.unshift({ text: pfx, fmt: { ...finished.pBaseFmt } });
         }
         paraLines.forEach(l => pushLineEntry(l));
       }
@@ -733,6 +770,14 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
         if (curPara.pPrDepth === 0 && curPara.pPrBuf) {
           const pStyleM = curPara.pPrBuf.match(/<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i);
           const styleInfo = pStyleM ? styleNumMap[pStyleM[1]] : null;
+          if (pStyleM && styleFmtMap[pStyleM[1]]) {
+            curPara.pBaseFmt = mergeFmt(curPara.pBaseFmt, styleFmtMap[pStyleM[1]]);
+          }
+          const pRPrM = curPara.pPrBuf.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i);
+          if (pRPrM) {
+            curPara.pBaseFmt = parseFmt(pRPrM[1], curPara.pBaseFmt);
+          }
+          curPara.curRunFmt = { ...curPara.pBaseFmt };
           const numPrM = curPara.pPrBuf.match(/<w:numPr\b[^>]*>([\s\S]*?)<\/w:numPr>/i);
           let numId = null;
           let ilvl = null;
@@ -759,11 +804,11 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
       }
 
       if (/^<w:r\b(?![^>]*\/>)/i.test(tok)) {
-        curPara.curRunFmt = plainFmt();
+        curPara.curRunFmt = { ...curPara.pBaseFmt };
         continue;
       }
       if (/^<w:rPr\/>/i.test(tok)) {
-        curPara.curRunFmt = plainFmt();
+        curPara.curRunFmt = { ...curPara.pBaseFmt };
         continue;
       }
       if (/^<w:rPr\b(?![^>]*\/>)/i.test(tok)) {
@@ -774,7 +819,9 @@ function renderDocxDocumentXml(docXmlStr, numberingXmlStr, stylesXmlStr = '') {
       if (/^<\/w:rPr>/i.test(tok)) {
         if (curPara.rPrDepth > 0) curPara.rPrDepth -= 1;
         if (curPara.rPrDepth === 0) {
-          curPara.curRunFmt = aiAnswerDetector.parseDocxRunFmt(curPara.rPrBuf);
+          const rStyleM = curPara.rPrBuf.match(/<w:rStyle\b[^>]*w:val=["']([^"']+)["']/i);
+          const runBase = (rStyleM && styleFmtMap[rStyleM[1]]) ? mergeFmt(curPara.pBaseFmt, styleFmtMap[rStyleM[1]]) : curPara.pBaseFmt;
+          curPara.curRunFmt = parseFmt(curPara.rPrBuf, runBase);
           curPara.rPrBuf = '';
         }
         continue;
@@ -2114,7 +2161,7 @@ const server = http.createServer(async (req, res) => {
       if (isZip) {
         const resDocx = extractTextFromDocxBuffer(fileBuffer);
         if (resDocx.ok) {
-          sendJson(res, 200, { success: true, extractorVersion: 4, format: 'docx', text: resDocx.text });
+          sendJson(res, 200, { success: true, extractorVersion: 5, format: 'docx', text: resDocx.text });
         } else {
           sendJson(res, 400, { success: false, ...resDocx });
         }

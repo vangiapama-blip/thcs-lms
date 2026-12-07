@@ -71,10 +71,106 @@
     return String(parseFloat(n.toFixed(4)));
   }
 
+  function excelColToIdx(colStr) {
+    let n = 0;
+    const up = String(colStr || '').toUpperCase();
+    for (let i = 0; i < up.length; i++) {
+      n = n * 26 + (up.charCodeAt(i) - 64);
+    }
+    return n;
+  }
+
+  function idxToExcelCol(num) {
+    let n = Math.floor(Number(num) || 0);
+    if (n < 1) return '';
+    let s = '';
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      s = String.fromCharCode(65 + rem) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  }
+
+  function shiftExcelCellRef(refToken, dCol, dRow) {
+    const m = String(refToken || '').match(/^(\$?)([A-Z]{1,3})(\$?)(\d{1,5})$/i);
+    if (!m) return null;
+    const lockCol = m[1] === '$';
+    const colIdx = excelColToIdx(m[2]);
+    const lockRow = m[3] === '$';
+    const rowIdx = parseInt(m[4], 10);
+    const nextColIdx = lockCol ? colIdx : (colIdx + dCol);
+    const nextRowIdx = lockRow ? rowIdx : (rowIdx + dRow);
+    if (nextColIdx < 1 || nextRowIdx < 1) return null;
+    return (lockCol ? '$' : '') + idxToExcelCol(nextColIdx) + (lockRow ? '$' : '') + String(nextRowIdx);
+  }
+
+  function normalizeFormulaCompare(str) {
+    return String(str || '')
+      .toUpperCase()
+      .replace(/[\u00A0\s]+/g, '')
+      .replace(/[.,;!?]+$/g, '')
+      .trim();
+  }
+
+  // Deterministic solver for copying Excel formulas with relative/absolute/mixed refs
+  function solveExcelCopyFormula(stemRaw) {
+    const stem = String(stemRaw || '');
+    const stemFold = foldVi(stem);
+    if (!/(?:sao chep|copy|keo)\s*(?:cong thuc|o)|tu o\s*[a-z]{1,3}\d+/i.test(stemFold)) return null;
+
+    const formulaM = stem.match(/(=[ \t]*(?:\$?[A-Z]{1,3}\$?\d+|[A-Z]+\s*\([^)]*\)|\d+(?:[.,]\d+)?|\([^)]*\))(?:[ \t]*[+\-*/^&,][ \t]*(?:\$?[A-Z]{1,3}\$?\d+|[A-Z]+\s*\([^)]*\)|\d+(?:[.,]\d+)?|\([^)]*\)))*)/i);
+    if (!formulaM) return null;
+    let rawFormula = formulaM[1].replace(/\s+/g, '').replace(/[.,;!?]+$/g, '').trim();
+    if (!/\$?[A-Z]{1,3}\$?\d+/i.test(rawFormula)) return null;
+
+    let dCol = null;
+    let dRow = null;
+    const strippedFormulaStem = stemFold.replace(foldVi(rawFormula), ' ');
+    const srcM = strippedFormulaStem.match(/(?:tai o|o o|tu o|cua o|trong o)\s*([a-z]{1,3})(\d{1,5})\b/i)
+      || strippedFormulaStem.match(/\bo\s*([a-z]{1,3})(\d{1,5})\b/i);
+    const dstM = strippedFormulaStem.match(/(?:sang o|den o|toi o|vao o|xuong o|tai o|o)\s*([a-z]{1,3})(\d{1,5})\b/gi);
+    if (srcM && dstM && dstM.length >= 1) {
+      const lastDst = dstM[dstM.length - 1].match(/([a-z]{1,3})(\d{1,5})$/i);
+      if (lastDst && (lastDst[1].toUpperCase() !== srcM[1].toUpperCase() || lastDst[2] !== srcM[2])) {
+        dCol = excelColToIdx(lastDst[1]) - excelColToIdx(srcM[1]);
+        dRow = parseInt(lastDst[2], 10) - parseInt(srcM[2], 10);
+      }
+    }
+    if (dCol === null || dRow === null) {
+      const downM = strippedFormulaStem.match(/xuong\s*(?:duoi\s*)?(\d+)\s*(?:dong|hang)/);
+      const upM = strippedFormulaStem.match(/len\s*(?:tren\s*)?(\d+)\s*(?:dong|hang)/);
+      const rightM = strippedFormulaStem.match(/sang\s*phai\s*(\d+)\s*cot/);
+      const leftM = strippedFormulaStem.match(/sang\s*trai\s*(\d+)\s*cot/);
+      if (downM || upM || rightM || leftM) {
+        dRow = (downM ? parseInt(downM[1], 10) : 0) - (upM ? parseInt(upM[1], 10) : 0);
+        dCol = (rightM ? parseInt(rightM[1], 10) : 0) - (leftM ? parseInt(leftM[1], 10) : 0);
+      }
+    }
+    if (dCol === null || dRow === null) return null;
+
+    let failedShift = false;
+    const shifted = rawFormula.replace(/(\$?)([A-Z]{1,3})(\$?)(\d{1,5})\b/gi, (tok) => {
+      const rep = shiftExcelCellRef(tok, dCol, dRow);
+      if (!rep) { failedShift = true; return tok; }
+      return rep;
+    });
+    if (failedShift) return null;
+    const normalized = shifted.replace(/\s+/g, '').toUpperCase();
+    return {
+      formulaAnswer: normalized,
+      explanation: `Khi sao chép công thức ${rawFormula} (dịch ${dCol} cột, ${dRow} hàng), các tham chiếu có dấu $ được giữ nguyên, địa chỉ tương đối thay đổi tương ứng → kết quả là ${normalized}.`
+    };
+  }
+
   // Evaluate spreadsheet/math deterministic questions
   function solveMathAndSpreadsheet(stemRaw) {
     const stem = String(stemRaw || '');
     const stemFold = foldVi(stem);
+
+    // 0. Excel copy-formula address shift solver
+    const copyRes = solveExcelCopyFormula(stem);
+    if (copyRes) return { numericValue: null, formulaAnswer: copyRes.formulaAnswer, answerText: copyRes.formulaAnswer, explanation: copyRes.explanation };
 
     // 1. Excel formulas with explicit numeric arguments e.g. =SUM(2,4,6), =AVERAGE(4,6,8), =MAX(...), =MIN(...), =COUNT(...)
     const fnMatch = stem.match(/=\s*(SUM|AVERAGE|MAX|MIN|COUNT)\s*\(\s*([0-9.,;\s-]+)\s*\)/i);
@@ -98,6 +194,32 @@
             explanation: `Tính trực tiếp hàm ${fnName}(${nums.join(', ')}) = ${formatNumClean(val)}.`
           };
         }
+      }
+    }
+
+    // 1B. Digital storage unit conversions (1 Byte = 8 bit; 1 KB = 1024 B; 1 MB = 1024 KB; 1 GB = 1024 MB)
+    const unitConvM = stem.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB|KB|Byte|B|bit)\b[^\n]{0,35}\b(?:bằng|đổi|là|sang|=)[^\n]{0,20}\b(?:bao nhiêu\s*)?(GB|MB|KB|Byte|bit)\b/i);
+    if (unitConvM) {
+      const qty = parseFloat(unitConvM[1].replace(',', '.'));
+      const u1 = unitConvM[2].toUpperCase();
+      const u2 = unitConvM[3].toUpperCase();
+      const toBits = (v, u) => {
+        if (u === 'BIT') return v;
+        if (u === 'B' || u === 'BYTE') return v * 8;
+        if (u === 'KB') return v * 1024 * 8;
+        if (u === 'MB') return v * 1024 * 1024 * 8;
+        if (u === 'GB') return v * 1024 * 1024 * 1024 * 8;
+        return null;
+      };
+      const b1 = toBits(qty, u1);
+      const b2Unit = toBits(1, u2);
+      if (b1 !== null && b2Unit) {
+        const resVal = b1 / b2Unit;
+        return {
+          numericValue: resVal,
+          answerText: formatNumClean(resVal),
+          explanation: `Quy đổi dung lượng: ${qty} ${unitConvM[2]} = ${formatNumClean(resVal)} ${unitConvM[3]}.`
+        };
       }
     }
 
@@ -150,34 +272,75 @@
     return null;
   }
 
+  // Score Excel cell reference classification questions ($A$1 vs $A1 / A$1 vs A1) without substring overlap bugs
+  function scoreSpreadsheetAddressOption(stemFold, optRaw) {
+    const asksAbsSymbol = /(?:ky hieu|ki hieu|ki tu|ky tu|dau)\s*(?:nao|gi)?[^\n]{0,35}(?:dia chi tuyet doi|co dinh|giu nguyen)/.test(stemFold);
+    if (asksAbsSymbol) {
+      const trimmedOpt = String(optRaw || '').trim();
+      if (/^\$$|^dau\s*\$$|do\s*la|\(\$\)/i.test(foldVi(trimmedOpt))) return 12;
+      if (/^[@#&%*!]$/.test(trimmedOpt)) return -6;
+    }
+
+    const tokens = String(optRaw || '').match(/\$?[A-Za-z]{1,3}\$?\d{1,5}\b/g) || [];
+    if (tokens.length === 0) return 0;
+
+    const absCount = tokens.filter(t => /^\$[A-Za-z]{1,3}\$\d+$/.test(t)).length;
+    const mixedColLock = tokens.filter(t => /^\$[A-Za-z]{1,3}\d+$/.test(t)).length;
+    const mixedRowLock = tokens.filter(t => /^[A-Za-z]{1,3}\$\d+$/.test(t)).length;
+    const mixedCount = mixedColLock + mixedRowLock;
+    const relCount = tokens.filter(t => /^[A-Za-z]{1,3}\d+$/.test(t)).length;
+
+    if (/dia chi tuyet doi|co dinh ca cot va hang|khong thay doi ca cot.*hang|la dia chi tuyet doi/.test(stemFold) && !/hon hop|tuong doi/.test(stemFold)) {
+      if (absCount > 0 && mixedCount === 0 && relCount === 0) return 12;
+      if (absCount > 0) return 8;
+      return -5;
+    }
+    if (/dia chi hon hop|chi co dinh.*(?:cot|hang)|mot dau \$/.test(stemFold)) {
+      if (mixedCount > 0 && absCount === 0 && relCount === 0) return 12;
+      if (mixedCount > 0 && absCount === 0) return 9;
+      return -5;
+    }
+    if (/co dinh\s*(?:ten\s*)?cot/.test(stemFold) && !/hang/.test(stemFold)) {
+      if (mixedColLock > 0) return 11;
+      return -4;
+    }
+    if (/co dinh\s*(?:ten\s*)?hang/.test(stemFold) && !/cot/.test(stemFold)) {
+      if (mixedRowLock > 0) return 11;
+      return -4;
+    }
+    if (/dia chi tuong doi|thay doi ca cot va hang/.test(stemFold) && !/tuyet doi|hon hop/.test(stemFold)) {
+      if (relCount > 0 && absCount === 0 && mixedCount === 0) return 12;
+      return -5;
+    }
+    return 0;
+  }
+
   // Curated Vietnamese THCS Knowledge Fact Rules (Tin hoc, Toan, KHTN, Van, Anh, Su-Dia, GDCD)
   const CURRICULUM_RULES = [
     // --- TIN HOC 6, 7, 8, 9 (SGK Ket noi tri thuc / Chan troi / Canh dieu) ---
     {
       stemRe: /(?:nho dau|uu diem|loi ich|vi sao).*(?:bang tinh|excel|chuong trinh bang tinh)|tinh toan tu dong.*(?:bang tinh|excel)/,
-      preferRe: /(?:tu dong cap nhat|tu dong tinh toan lai|thay doi du lieu|su dung dia chi o|cong thuc chua dia chi|tinh toan theo cong thuc)/,
+      preferRe: /(?:tu dong cap nhat|tu dong tinh toan|thay doi du lieu|du lieu.*thay doi|dia chi o|cong thuc chua dia chi|nho dung dia chi)/,
+      avoidRe: /(?:mau sac|font chu|in an|luu tru hinh anh|chi tinh duoc mot lan)/,
       explanation: 'Chương trình bảng tính tự động tính toán lại kết quả khi dữ liệu ở các ô tham chiếu thay đổi.'
     },
     {
-      stemRe: /(?:phim nao|nhan phim|phim tat).*(?:dia chi tuyet doi|chuyen.*dia chi)|chuyen nhanh.*dia chi.*tuyet doi/,
-      preferRe: /^(?:phim\s*)?f4\b/,
+      stemRe: /(?:phim nao|nhan phim|phim tat|to hop phim).*(?:dia chi|tuyet doi)|(?:dia chi|tuyet doi).*(?:phim nao|phim tat|to hop phim)|chuyen nhanh.*dia chi.*tuyet doi/,
+      preferRe: /\bf4\b/,
+      avoidRe: /\bf[1235-9]\b|\bf1[0-2]\b/,
       explanation: 'Trong phần mềm bảng tính Excel, nhấn phím F4 để chuyển đổi nhanh giữa địa chỉ tương đối, tuyệt đối và hỗn hợp.'
     },
     {
-      stemRe: /(?:ky hieu|ki hieu|dau).*dia chi tuyet doi|dia chi tuyet doi.*(?:ky hieu|la|co dang)/,
-      preferRe: /\$[a-z]+\$\d+|\$/,
-      explanation: 'Địa chỉ tuyệt đối có dấu $ đặt trước cả tên cột và tên hàng (ví dụ: $A$1).'
+      stemRe: /dia chi tuyet doi.*(?:dac diem|y nghia|khi sao chep)|khac biet.*dia chi tuyet doi.*tuong doi/,
+      preferRe: /(?:khong thay doi|giu nguyen).*(?:sao chep|di chuyen)|ca cot va hang.*giu nguyen/,
+      avoidRe: /(?:luon bi xoa|tu dong tang|thay doi theo vi tri moi)/,
+      explanation: 'Địa chỉ tuyệt đối ($A$1) không thay đổi cả tên cột và tên hàng khi sao chép công thức.'
     },
     {
-      stemRe: /dia chi.*(?:tuong doi|thay doi khi sao chep)/,
-      preferRe: /\b[a-z]+\d+\b(?!.*\$)|tu dong thay doi khi sao chep/,
-      avoidRe: /\$[a-z]+\$\d+/,
-      explanation: 'Địa chỉ tương đối không có dấu $ và tự động thay đổi theo vị trí khi sao chép công thức.'
-    },
-    {
-      stemRe: /dia chi hon hop/,
-      preferRe: /\$[a-z]+\d+\b|\b[a-z]+\$\d+\b|chi co dau \$ truoc cot hoac hang/,
-      explanation: 'Địa chỉ hỗn hợp có 1 dấu $ đứng trước tên cột hoặc tên hàng (ví dụ: $A1 hoặc A$1).'
+      stemRe: /dia chi tuong doi.*(?:dac diem|y nghia|khi sao chep)/,
+      preferRe: /(?:tu dong thay doi|thay doi theo vi tri|giu nguyen vi tri tuong doi)/,
+      avoidRe: /(?:khong bao gio thay doi|luon giu nguyen ca hang va cot)/,
+      explanation: 'Địa chỉ tương đối tự động thay đổi theo vị trí ô đích khi sao chép công thức.'
     },
     {
       stemRe: /cong thuc.*(?:bat dau|dau nao|ky tu nao)|nhap cong thuc.*(?:bang tinh|excel)/,
@@ -210,9 +373,43 @@
       explanation: 'Hàm COUNT dùng để đếm số ô chứa giá trị số.'
     },
     {
-      stemRe: /(?:loc du lieu|filter\b).*(?:bang tinh|excel|de lam gi|muc dich)/,
-      preferRe: /(?:hien thi.*tho?a man|chi.*cac hang.*dieu kien|data.*filter)/,
-      explanation: 'Lọc dữ liệu (Filter) giúp chỉ chọn và hiển thị các hàng thỏa mãn điều kiện nhất định.'
+      stemRe: /(?:the nao|tab nao|dai lenh|nhom lenh|lenh nao).*(?:sap xep|loc|sort|filter)|(?:sap xep|loc|sort|filter).*(?:the nao|tab nao|dai lenh|nhom lenh)/,
+      preferRe: /\bdata\b|du lieu|sort\s*&\s*filter/,
+      avoidRe: /^(?:home|insert|view|page layout|formulas)$/,
+      explanation: 'Các lệnh sắp xếp (Sort) và lọc dữ liệu (Filter) nằm trong thẻ Data (Dữ liệu).'
+    },
+    {
+      stemRe: /my data has headers|hop thoai sort.*tieu de|dong tieu de.*sap xep/,
+      preferRe: /(?:bo qua.*hang tieu de|co hang tieu de|khong sap xep dong tieu de)/,
+      explanation: 'Tùy chọn "My data has headers" báo cho Excel biết bảng có dòng tiêu đề để không bị đảo vị trí khi sắp xếp.'
+    },
+    {
+      stemRe: /(?:bieu tuong|hinh anh).*(?:loc|filter\b)|(?:loc|filter\b).*(?:bieu tuong|hinh anh|hinh gi)/,
+      preferRe: /(?:cai pheu|hinh pheu|pheu)/,
+      explanation: 'Nút lệnh lọc dữ liệu (Filter) trong Excel có biểu tượng hình cái phễu.'
+    },
+    {
+      stemRe: /(?:loc du lieu|filter\b).*(?:bang tinh|excel|de lam gi|muc dich|ket qua|cac hang)/,
+      preferRe: /(?:hien thi.*tho?a man|chi.*cac hang.*dieu kien|bi an di|an bot.*khong tho?a man)/,
+      avoidRe: /(?:bi xoa|xoa vinh vien|mat du lieu|thay doi gia tri)/,
+      explanation: 'Lọc dữ liệu (Filter) chỉ hiển thị các hàng thỏa mãn điều kiện và tạm ẩn (không xóa) các hàng còn lại.'
+    },
+    {
+      stemRe: /(?:bo che do loc|thoat.*loc|hien thi lai.*sau khi loc|xoa bo loc)/,
+      preferRe: /\bclear\b|select all|nhap lai.*filter|tat.*filter/,
+      explanation: 'Để hiển thị lại toàn bộ dữ liệu sau khi lọc, chọn Clear Filter hoặc nhấp lại vào nút Filter.'
+    },
+    {
+      stemRe: /(?:tang dan|nho den lon|thap den cao).*(?:sap xep|sort)|(?:sap xep|sort).*(?:tang dan|nho den lon|thap den cao)/,
+      preferRe: /(?:a\s*->?\s*z|a\s*to\s*z|smallest to largest|oldest to newest|tang dan)/,
+      avoidRe: /(?:z\s*->?\s*a|z\s*to\s*a|largest to smallest)/,
+      explanation: 'Sắp xếp tăng dần tương ứng với Sort A to Z / Sort Smallest to Largest.'
+    },
+    {
+      stemRe: /(?:giam dan|lon den nho|cao xuong thap|cao den thap).*(?:sap xep|sort)|(?:sap xep|sort).*(?:giam dan|lon den nho|cao xuong thap|cao den thap)/,
+      preferRe: /(?:z\s*->?\s*a|z\s*to\s*a|largest to smallest|newest to oldest|giam dan)/,
+      avoidRe: /(?:a\s*->?\s*z|a\s*to\s*z|smallest to largest)/,
+      explanation: 'Sắp xếp giảm dần tương ứng với Sort Z to A / Sort Largest to Smallest.'
     },
     {
       stemRe: /(?:sap xep du lieu|sort\b).*(?:bang tinh|excel|muc dich|thu tu)/,
@@ -471,8 +668,23 @@
       }
     }
 
-    // 2. Deterministic Math & Spreadsheet Solver
+    // 2. Deterministic Math & Spreadsheet Solver (formula copy + numeric solver)
     const mathRes = solveMathAndSpreadsheet(stem);
+    if (mathRes && mathRes.formulaAnswer) {
+      const targetNorm = normalizeFormulaCompare(mathRes.formulaAnswer);
+      const matchIdx = opts.findIndex(o => {
+        const optNorm = normalizeFormulaCompare(o);
+        return optNorm === targetNorm || optNorm.endsWith(targetNorm) || targetNorm === ('=' + optNorm);
+      });
+      if (matchIdx !== -1) {
+        return {
+          correctAnswer: matchIdx,
+          answerSource: 'ai_solver',
+          confidence: 'high',
+          explanation: mathRes.explanation
+        };
+      }
+    }
     if (mathRes && mathRes.numericValue !== null) {
       const targetNum = mathRes.numericValue;
       let matchIdx = -1;
@@ -497,10 +709,15 @@
       }
     }
 
-    // 3. Curriculum Rule Engine + Linguistic Cue Scorer
+    // 3. Curriculum Rule Engine + Cell-Reference Scorer + Linguistic Cue Scorer
     const scores = opts.map((opt) => {
       const optFold = foldVi(opt);
       let sc = 0;
+
+      const addrSc = scoreSpreadsheetAddressOption(stemFold, opt);
+      if (addrSc !== 0) {
+        sc += negative ? -addrSc : addrSc;
+      }
 
       for (const rule of CURRICULUM_RULES) {
         if (rule.stemRe.test(stemFold)) {
@@ -751,51 +968,116 @@
     };
   }
 
-  function parseDocxRunFmt(rPrXml) {
+  function parseDocxRunFmt(rPrXml, baseFmt = null) {
+    const out = baseFmt
+      ? { b: !!baseFmt.b, i: !!baseFmt.i, u: !!baseFmt.u, hi: !!baseFmt.hi, color: baseFmt.color || '' }
+      : { b: false, i: false, u: false, hi: false, color: '' };
     const src = String(rPrXml || '');
-    if (!src) return { b: false, u: false, hi: false, color: '' };
+    if (!src) return out;
 
-    const b = /<w:b\b(?![^>]*w:val=["'](?:0|false|off)["'])/i.test(src);
-    const u = /<w:u\b(?![^>]*w:val=["']none["'])/i.test(src);
+    const bTag = src.match(/<w:b\b([^>]*)>/i);
+    if (bTag) {
+      out.b = !/w:val=["'](?:0|false|off)["']/i.test(bTag[1]);
+    }
+    const iTag = src.match(/<w:i\b([^>]*)>/i);
+    if (iTag) {
+      out.i = !/w:val=["'](?:0|false|off)["']/i.test(iTag[1]);
+    }
+    const uTag = src.match(/<w:u\b([^>]*)>/i);
+    if (uTag) {
+      out.u = !/w:val=["'](?:none|0|false|off)["']/i.test(uTag[1]);
+    }
 
-    let hi = /<w:highlight\b(?![^>]*w:val=["']none["'])/i.test(src);
-    if (!hi) {
+    const hiTag = src.match(/<w:highlight\b([^>]*)>/i);
+    if (hiTag) {
+      out.hi = !/w:val=["']none["']/i.test(hiTag[1]);
+    } else {
       const shdM = src.match(/<w:shd\b[^>]*w:fill=["']([^"']+)["']/i);
       if (shdM) {
         const fill = shdM[1].replace(/^#/, '').trim().toUpperCase();
         if (fill && !['AUTO', 'FFFFFF', 'F8FAFC', 'F1F5F9', 'EEEEEE', '000000', 'NONE'].includes(fill)) {
-          hi = true;
+          out.hi = true;
         }
       }
     }
 
-    let color = '';
-    const colM = src.match(/<w:color\b[^>]*w:val=["']([^"']+)["']/i);
-    if (colM) {
-      const rawHex = colM[1].replace(/^#/, '').trim().toUpperCase();
+    const colTag = src.match(/<w:color\b([^>]*)>/i);
+    if (colTag) {
+      const attrs = colTag[1];
+      const valM = attrs.match(/w:val=["']([^"']+)["']/i);
+      const themeM = attrs.match(/w:themeColor=["']([^"']+)["']/i);
+      const rawHex = valM ? valM[1].replace(/^#/, '').trim().toUpperCase() : '';
+      let parsedHex = '';
       if (/^[0-9A-F]{6}$/.test(rawHex)) {
         const r = parseInt(rawHex.slice(0, 2), 16);
         const g = parseInt(rawHex.slice(2, 4), 16);
         const bl = parseInt(rawHex.slice(4, 6), 16);
         const maxC = Math.max(r, g, bl);
         const minC = Math.min(r, g, bl);
-        // Ignore black, near-black grayscale, and white
         const isGrayDarkOrWhite = (maxC - minC < 26 && (maxC < 110 || minC > 235));
-        if (!isGrayDarkOrWhite) {
-          color = rawHex;
-        }
+        if (!isGrayDarkOrWhite) parsedHex = rawHex;
+      }
+      if (parsedHex) {
+        out.color = parsedHex;
+      } else if (themeM && /^(?:accent[1-6]|hyperlink|followedHyperlink)$/i.test(themeM[1]) && !/^(?:000000|FFFFFF)$/i.test(rawHex)) {
+        out.color = 'THEME_' + themeM[1].toUpperCase();
+      } else if (/^auto$/i.test(rawHex) || rawHex === '000000') {
+        out.color = '';
       }
     }
 
-    return { b, u, hi, color };
+    return out;
+  }
+
+  function mergeDocxRunFmts(baseFmt, overrideFmt) {
+    if (!baseFmt) return overrideFmt ? { ...overrideFmt } : { b: false, i: false, u: false, hi: false, color: '' };
+    if (!overrideFmt) return { ...baseFmt };
+    return {
+      b: !!(baseFmt.b || overrideFmt.b),
+      i: !!(baseFmt.i || overrideFmt.i),
+      u: !!(baseFmt.u || overrideFmt.u),
+      hi: !!(baseFmt.hi || overrideFmt.hi),
+      color: overrideFmt.color || baseFmt.color || ''
+    };
+  }
+
+  function parseDocxStylesFmtMap(stylesXmlStr) {
+    const src = String(stylesXmlStr || '');
+    if (!src) return {};
+    const rawMap = {};
+    const matches = src.match(/<w:style\b[\s\S]*?<\/w:style>/gi) || [];
+    for (const sXml of matches) {
+      const idM = sXml.match(/<w:style\b[^>]*w:styleId=["']([^"']+)["']/i);
+      if (!idM) continue;
+      const basedOnM = sXml.match(/<w:basedOn\b[^>]*w:val=["']([^"']+)["']/i);
+      const rPrM = sXml.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i);
+      rawMap[idM[1]] = {
+        basedOn: basedOnM ? basedOnM[1] : null,
+        rPrXml: rPrM ? rPrM[1] : ''
+      };
+    }
+    const resolved = {};
+    const resolveStyle = (sid, seen = new Set()) => {
+      if (!sid || !rawMap[sid]) return { b: false, i: false, u: false, hi: false, color: '' };
+      if (resolved[sid]) return resolved[sid];
+      if (seen.has(sid)) return { b: false, i: false, u: false, hi: false, color: '' };
+      seen.add(sid);
+      const base = rawMap[sid].basedOn ? resolveStyle(rawMap[sid].basedOn, seen) : null;
+      resolved[sid] = parseDocxRunFmt(rawMap[sid].rPrXml, base);
+      return resolved[sid];
+    };
+    Object.keys(rawMap).forEach(sid => resolveStyle(sid));
+    return resolved;
   }
 
   function isReddishHex(hex) {
-    if (!hex || !/^[0-9A-F]{6}$/.test(hex)) return false;
+    if (!hex) return false;
+    if (hex === 'THEME_ACCENT2' || hex === 'THEME_ACCENT6') return true;
+    if (!/^[0-9A-F]{6}$/.test(hex)) return false;
     const r = parseInt(hex.slice(0, 2), 16);
     const g = parseInt(hex.slice(2, 4), 16);
     const b = parseInt(hex.slice(4, 6), 16);
-    return r >= 150 && (r - g) >= 55 && (r - b) >= 55;
+    return r >= 135 && (r - g) >= 50 && (r - b) >= 50;
   }
 
   function findOptionSpansInLine(text) {
@@ -803,38 +1085,63 @@
     const results = [];
     const seenStarts = new Set();
 
-    const startM = str.match(/^\s*([*]?)\s*([A-D])\s*[.:)](\s+|$)/);
+    const startM = str.match(/^\s*(?:([*✔✓☑✅])|\[([xX✓*])\])?\s*([A-D])\s*[.:)](\s+|$)/);
     if (startM) {
-      const letterPos = str.indexOf(startM[2], startM[1] ? str.indexOf('*') + 1 : 0);
-      const sepPos = letterPos + 1;
+      const sym = startM[1] || startM[2] || '';
+      const symPos = sym ? str.indexOf(sym) : -1;
+      const letterPos = str.indexOf(startM[3], symPos !== -1 ? symPos + 1 : 0);
+      const sepPos = str.slice(letterPos + 1).search(/[.:)]/);
+      const labelEnd = Math.min(str.length, letterPos + 1 + (sepPos !== -1 ? sepPos + 1 : 1));
       const bodyStart = Math.min(str.length, startM[0].length);
       results.push({
-        hasStar: startM[1] === '*',
-        letter: startM[2],
+        hasStar: Boolean(sym),
+        letter: startM[3],
         letterPos,
-        labelEnd: sepPos + 1,
+        labelEnd,
         bodyStart
       });
       seenStarts.add(letterPos);
     }
 
-    // Horizontal separated options (tab or >=2 spaces, or single space after previous option on same line)
-    const horizRe = /(?:^|\t|\s{2,})([*]?)\s*([A-D])\s*[.:)](\s+|$)/g;
+    // Horizontal separated options (tab or >=2 spaces)
+    const horizRe = /(?:^|\t|\s{2,})(?:([*✔✓☑✅])|\[([xX✓*])\])?\s*([A-D])\s*[.:)](\s+|$)/g;
     let m;
     while ((m = horizRe.exec(str)) !== null) {
       const prefixGap = m[0].length - m[0].trimStart().length;
       const tokenStart = m.index + prefixGap;
-      const starOffset = m[1] === '*' ? str.indexOf('*', tokenStart) : -1;
-      const letterPos = str.indexOf(m[2], starOffset !== -1 ? starOffset + 1 : tokenStart);
+      const sym = m[1] || m[2] || '';
+      const symOffset = sym ? str.indexOf(sym, tokenStart) : -1;
+      const letterPos = str.indexOf(m[3], symOffset !== -1 ? symOffset + 1 : tokenStart);
       if (letterPos !== -1 && !seenStarts.has(letterPos)) {
         seenStarts.add(letterPos);
+        const sepRel = str.slice(letterPos + 1).search(/[.:)]/);
         results.push({
-          hasStar: m[1] === '*',
-          letter: m[2],
+          hasStar: Boolean(sym),
+          letter: m[3],
           letterPos,
-          labelEnd: Math.min(str.length, letterPos + 2),
+          labelEnd: Math.min(str.length, letterPos + 1 + (sepRel !== -1 ? sepRel + 1 : 1)),
           bodyStart: Math.min(str.length, m.index + m[0].length)
         });
+      }
+    }
+
+    // Single-space horizontal sequence starting with A. ... B. ... C. ... D.
+    if (results.length === 1 && results[0].letter === 'A') {
+      const singleSpRe = /\s(?:([*✔✓☑✅])|\[([xX✓*])\])?\s*([B-D])\s*[.:)](\s+|$)/g;
+      while ((m = singleSpRe.exec(str)) !== null) {
+        const sym = m[1] || m[2] || '';
+        const letterPos = str.indexOf(m[3], m.index + 1);
+        if (letterPos !== -1 && !seenStarts.has(letterPos)) {
+          seenStarts.add(letterPos);
+          const sepRel = str.slice(letterPos + 1).search(/[.:)]/);
+          results.push({
+            hasStar: Boolean(sym),
+            letter: m[3],
+            letterPos,
+            labelEnd: Math.min(str.length, letterPos + 1 + (sepRel !== -1 ? sepRel + 1 : 1)),
+            bodyStart: Math.min(str.length, m.index + m[0].length)
+          });
+        }
       }
     }
 
@@ -848,9 +1155,8 @@
   function computeSpanFmtStats(lineText, chunks, span) {
     const textLen = String(lineText || '').length;
     if (!Array.isArray(chunks) || chunks.length === 0) {
-      return { hasHi: false, hasU: false, color: '', hasBLabel: false, hasBBody: false };
+      return { hasHi: false, anyHi: false, hasU: false, anyU: false, color: '', anyColor: '', hasBLabel: false, hasBBody: false, hasI: false };
     }
-    // Build compact char fmt index map
     const charFmts = new Array(textLen);
     let cursor = 0;
     for (const ch of chunks) {
@@ -861,7 +1167,7 @@
       }
     }
 
-    let labelTotal = 0, labelB = 0, labelU = 0, labelHi = 0;
+    let labelTotal = 0, labelB = 0, labelI = 0, labelU = 0, labelHi = 0;
     const labelColors = {};
     for (let i = span.letterPos; i < Math.min(textLen, span.labelEnd); i++) {
       if (/\s/.test(lineText[i])) continue;
@@ -869,12 +1175,13 @@
       if (!f) continue;
       labelTotal++;
       if (f.b) labelB++;
+      if (f.i) labelI++;
       if (f.u) labelU++;
       if (f.hi) labelHi++;
       if (f.color) labelColors[f.color] = (labelColors[f.color] || 0) + 1;
     }
 
-    let bodyNonSpace = 0, bodyB = 0, bodyU = 0, bodyHi = 0;
+    let bodyNonSpace = 0, bodyB = 0, bodyI = 0, bodyU = 0, bodyHi = 0;
     const bodyColors = {};
     for (let i = span.bodyStart; i < Math.min(textLen, span.endPos); i++) {
       if (/\s/.test(lineText[i])) continue;
@@ -882,6 +1189,7 @@
       if (!f) continue;
       bodyNonSpace++;
       if (f.b) bodyB++;
+      if (f.i) bodyI++;
       if (f.u) bodyU++;
       if (f.hi) bodyHi++;
       if (f.color) bodyColors[f.color] = (bodyColors[f.color] || 0) + 1;
@@ -895,12 +1203,19 @@
       return (bestC && total > 0 && bestN / total >= minRatio) ? bestC : '';
     };
 
-    const hasHi = labelHi > 0 || (bodyNonSpace > 0 && bodyHi / bodyNonSpace >= 0.35);
-    const hasU = labelU > 0 || (bodyNonSpace > 0 && bodyU / bodyNonSpace >= 0.35);
-    const color = pickTopColor(labelColors, 0.5, labelTotal) || pickTopColor(bodyColors, 0.45, bodyNonSpace);
-    const hasBLabel = labelTotal > 0 && labelB === labelTotal;
+    const allColors = { ...labelColors };
+    Object.entries(bodyColors).forEach(([c, n]) => { allColors[c] = (allColors[c] || 0) + n; });
+    const anyColor = pickTopColor(allColors, 0.01, Math.max(1, labelTotal + bodyNonSpace));
+
+    const hasHi = labelHi > 0 || (bodyNonSpace > 0 && bodyHi / bodyNonSpace >= 0.3);
+    const anyHi = (labelHi + bodyHi) > 0;
+    const hasU = labelU > 0 || (bodyNonSpace > 0 && bodyU / bodyNonSpace >= 0.3);
+    const anyU = (labelU + bodyU) > 0;
+    const color = pickTopColor(labelColors, 0.45, labelTotal) || pickTopColor(bodyColors, 0.4, bodyNonSpace);
+    const hasBLabel = labelB > 0;
     const hasBBody = bodyNonSpace >= 1 && (bodyB / bodyNonSpace) >= 0.55;
-    return { hasHi, hasU, color, hasBLabel, hasBBody };
+    const hasI = labelI > 0 || (bodyNonSpace >= 1 && (bodyI / bodyNonSpace) >= 0.55);
+    return { hasHi, anyHi, hasU, anyU, color, anyColor, hasBLabel, hasBBody, hasI };
   }
 
   function resolveOptionGroupMark(group) {
@@ -909,23 +1224,32 @@
 
     const hiItems = group.filter(it => it.fmt.hasHi);
     if (hiItems.length === 1) return hiItems[0];
+    const anyHiItems = group.filter(it => it.fmt.anyHi);
+    if (anyHiItems.length === 1) return anyHiItems[0];
 
     const uItems = group.filter(it => it.fmt.hasU);
     if (uItems.length === 1) return uItems[0];
+    const anyUItems = group.filter(it => it.fmt.anyU);
+    if (anyUItems.length === 1) return anyUItems[0];
 
-    const coloredItems = group.filter(it => !!it.fmt.color);
-    if (coloredItems.length === 1) return coloredItems[0];
-    if (coloredItems.length >= 2) {
-      const redItems = coloredItems.filter(it => isReddishHex(it.fmt.color));
-      if (redItems.length === 1) return redItems[0];
-      const colorCounts = {};
-      group.forEach(it => {
-        const key = it.fmt.color || 'DEFAULT';
-        colorCounts[key] = (colorCounts[key] || 0) + 1;
-      });
-      const uniqueColorItem = coloredItems.filter(it => colorCounts[it.fmt.color] === 1);
-      if (uniqueColorItem.length === 1) return uniqueColorItem[0];
-    }
+    const pickByColorField = (field) => {
+      const coloredItems = group.filter(it => !!it.fmt[field]);
+      if (coloredItems.length === 1) return coloredItems[0];
+      if (coloredItems.length >= 2) {
+        const redItems = coloredItems.filter(it => isReddishHex(it.fmt[field]));
+        if (redItems.length === 1) return redItems[0];
+        const colorCounts = {};
+        group.forEach(it => {
+          const key = it.fmt[field] || 'DEFAULT';
+          colorCounts[key] = (colorCounts[key] || 0) + 1;
+        });
+        const uniqueColorItem = coloredItems.filter(it => colorCounts[it.fmt[field]] === 1);
+        if (uniqueColorItem.length === 1) return uniqueColorItem[0];
+      }
+      return null;
+    };
+    const colWinner = pickByColorField('color') || pickByColorField('anyColor');
+    if (colWinner) return colWinner;
 
     const boldBodyItems = group.filter(it => it.fmt.hasBBody);
     if (boldBodyItems.length === 1 && group.filter(it => !it.fmt.hasBBody).length >= 1) {
@@ -936,13 +1260,18 @@
       const boldLabelItems = group.filter(it => it.fmt.hasBLabel);
       if (boldLabelItems.length === 1) return boldLabelItems[0];
     }
+
+    const italicItems = group.filter(it => it.fmt.hasI);
+    if (italicItems.length === 1 && group.filter(it => !it.fmt.hasI).length >= 1) {
+      return italicItems[0];
+    }
     return null;
   }
 
   function annotateDocxOptionKeys(lineEntries) {
     const entries = Array.isArray(lineEntries) ? lineEntries : [];
     const lines = entries.map(e => (typeof e === 'string' ? e : String(e.text || '')));
-    const marksByLine = new Map(); // lineIdx -> Set(letterPos)
+    const marksByLine = new Map();
 
     let curGroup = [];
     let gapLines = 0;
@@ -1019,6 +1348,8 @@
     diceSimilarity,
     foldVi,
     parseDocxRunFmt,
+    mergeDocxRunFmts,
+    parseDocxStylesFmtMap,
     annotateDocxOptionKeys
   };
 
