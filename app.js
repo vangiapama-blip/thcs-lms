@@ -443,7 +443,7 @@ class LMSApp {
           if (sessData && sessData.userId) {
             sessionRole = sessData.role || 'teacher';
             if (sessData.userId === 'admin' || sessionRole === 'admin') {
-              sessionUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: ['6A', '6B', '7A', '7B', '8A', '9A'] };
+              sessionUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: [] };
               sessionRole = 'admin';
             } else if (savedUserStr) {
               sessionUser = JSON.parse(savedUserStr);
@@ -580,7 +580,7 @@ class LMSApp {
         id: firstTeacher.id, 
         name: firstTeacher.name, 
         role: 'teacher', 
-        classes: firstTeacher.classes || ['6A', '6B', '7A'],
+        classes: firstTeacher.classes || [],
         groupId: userGroupId, 
         subjectId: firstTeacher.subjectId || 'toan' 
       };
@@ -677,7 +677,7 @@ class LMSApp {
     menu.innerHTML = '';
 
     if (!this.currentUser) {
-      this.currentUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: ['6A', '6B', '7A', '7B', '8A', '9A'] };
+      this.currentUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: [] };
     }
     if (!this.currentRole) this.currentRole = 'admin';
     if (!this.authenticatedUserRole) this.authenticatedUserRole = this.currentUser.role || 'admin';
@@ -15330,23 +15330,29 @@ render_ai_geometry(dom) {
           <div>
             <label style="font-weight:600; font-size:0.85rem; color:#1e293b; display:block; margin-bottom:0.4rem;">🏫 Danh sách Lớp Giao Bài:</label>
             <div style="background:#f8fafc; border:1.5px solid #cbd5e1; border-radius:12px; padding:0.85rem; max-height:220px; overflow-y:auto; display:flex; flex-direction:column; gap:0.55rem;">
-              <label style="display:flex; align-items:center; gap:0.6rem; padding:0.45rem 0.65rem; background:#ffffff; border-radius:8px; border:1px solid #bbf7d0; cursor:pointer; font-size:0.85rem;">
-                <input type="checkbox" id="chk-assign-all-classes" ${classes.length > 0 && currentlyAssigned.length === classes.length ? 'checked' : ''} style="width:17px; height:17px; accent-color:#059669;">
-                <strong style="color:#166534;">☑ Chọn Tất Cả Các Lớp (${classes.length})</strong>
-              </label>
-              <hr style="margin:0.2rem 0; border:none; border-top:1px solid #e2e8f0;">
-              ${classes.map(cls => {
-                const isChecked = currentlyAssigned.includes(cls.id);
-                const stuCount = allStudents.filter(s => s.classId === cls.id).length;
-                return `
-                  <label style="display:flex; align-items:center; gap:0.6rem; padding:0.45rem 0.65rem; background:#fff; border-radius:8px; border:1.5px solid ${isChecked ? '#86efac' : '#e2e8f0'}; cursor:pointer; font-size:0.85rem; color:#334155;">
-                    <input type="checkbox" class="chk-assign-class-item" value="${cls.id}" ${isChecked ? 'checked' : ''} style="width:17px; height:17px; accent-color:#059669;">
-                    <span style="font-weight:${isChecked ? '600' : '400'}; color:${isChecked ? '#166534' : '#334155'};">Lớp ${cls.name || cls.id}</span>
-                    <span style="font-size:0.75rem;color:#64748b;">(${stuCount} HS)</span>
-                    ${isChecked ? '<span style="margin-left:auto; font-size:0.75rem; background:#dbeafe; color:#1d4ed8; font-weight:600; padding:0.15rem 0.55rem; border-radius:12px;">Đã giao</span>' : ''}
-                  </label>
-                `;
-              }).join('')}
+              ${classes.length > 0 ? `
+                <label style="display:flex; align-items:center; gap:0.6rem; padding:0.45rem 0.65rem; background:#ffffff; border-radius:8px; border:1px solid #bbf7d0; cursor:pointer; font-size:0.85rem;">
+                  <input type="checkbox" id="chk-assign-all-classes" ${currentlyAssigned.length === classes.length ? 'checked' : ''} style="width:17px; height:17px; accent-color:#059669;">
+                  <strong style="color:#166534;">☑ Chọn Tất Cả Các Lớp (${classes.length})</strong>
+                </label>
+                <hr style="margin:0.2rem 0; border:none; border-top:1px solid #e2e8f0;">
+                ${classes.map(cls => {
+                  const isChecked = currentlyAssigned.includes(cls.id);
+                  const stuCount = allStudents.filter(s => s.classId === cls.id).length;
+                  return `
+                    <label style="display:flex; align-items:center; gap:0.6rem; padding:0.45rem 0.65rem; background:#fff; border-radius:8px; border:1.5px solid ${isChecked ? '#86efac' : '#e2e8f0'}; cursor:pointer; font-size:0.85rem; color:#334155;">
+                      <input type="checkbox" class="chk-assign-class-item" value="${cls.id}" ${isChecked ? 'checked' : ''} style="width:17px; height:17px; accent-color:#059669;">
+                      <span style="font-weight:${isChecked ? '600' : '400'}; color:${isChecked ? '#166534' : '#334155'};">Lớp ${cls.name || cls.id}</span>
+                      <span style="font-size:0.75rem;color:#64748b;">(${stuCount} HS)</span>
+                      ${isChecked ? '<span style="margin-left:auto; font-size:0.75rem; background:#dbeafe; color:#1d4ed8; font-weight:600; padding:0.15rem 0.55rem; border-radius:12px;">Đã giao</span>' : ''}
+                    </label>
+                  `;
+                }).join('')}
+              ` : `
+                <div style="text-align:center; padding:1rem; color:#64748b; font-size:0.83rem;">
+                  🏫 Chưa có lớp học nào trong hệ thống. Vui lòng vào <strong>Danh mục → Lớp học</strong> để thêm hoặc nhập danh sách lớp của trường.
+                </div>
+              `}
             </div>
           </div>
 
@@ -21963,9 +21969,8 @@ render_ai_geometry(dom) {
   }
 
   /**
-   * Thu thập danh sách lớp học thực tế từ nhiều nguồn (classesList, classes, students, teachers,
-   * gradebook, exams, assignments) mà không làm thay đổi trạng thái DB gốc; tự động cung cấp
-   * danh sách lớp chuẩn theo Khối (6..9) nếu trường chưa khai báo lớp để dropdown/modal không bao giờ rỗng.
+   * Thu thập danh sách lớp học thực tế từ nhiều nguồn trong DB (classesList, classes, students,
+   * teachers, gradebook, exams, assignments) mà không tạo bất kỳ lớp demo/giả định nào.
    */
   _getSelectableClasses(gradeFilter = null) {
     const classMap = new Map();
@@ -22043,13 +22048,6 @@ render_ai_geometry(dom) {
       return a.name.localeCompare(b.name, 'vi', { numeric: true });
     });
 
-    const DEFAULT_BY_GRADE = {
-      '6': ['6A1', '6A2', '6A', '6B'],
-      '7': ['7A1', '7A2', '7A', '7B'],
-      '8': ['8A1', '8A2', '8A', '8B'],
-      '9': ['9A1', '9A2', '9A', '9B']
-    };
-
     const gFilter = (gradeFilter !== null && gradeFilter !== undefined && String(gradeFilter).trim() && String(gradeFilter) !== 'all')
       ? (String(gradeFilter).match(/[6-9]/) ? String(gradeFilter).match(/[6-9]/)[0] : String(gradeFilter).trim())
       : '';
@@ -22057,28 +22055,10 @@ render_ai_geometry(dom) {
     const realClasses = sortClasses(Array.from(classMap.values()));
 
     if (gFilter) {
-      const matching = realClasses.filter(c => c.grade === gFilter || c.name.startsWith(gFilter));
-      if (matching.length > 0) return matching;
-      const fallbackNames = DEFAULT_BY_GRADE[gFilter] || ['6A1', '6A2', '7A1', '7A2', '8A1', '8A2', '9A1', '9A2'];
-      const fallbackList = fallbackNames.map(cName => ({
-        id: cName,
-        name: cName,
-        grade: gFilter,
-        homeroomTeacher: 'Chưa phân công'
-      }));
-      const extraUnknown = realClasses.filter(c => !c.grade);
-      return [...fallbackList, ...extraUnknown];
+      return realClasses.filter(c => c.grade === gFilter || c.name.startsWith(gFilter));
     }
 
-    if (realClasses.length > 0) return realClasses;
-
-    const allDefaults = [];
-    Object.keys(DEFAULT_BY_GRADE).forEach(g => {
-      DEFAULT_BY_GRADE[g].forEach(cName => {
-        allDefaults.push({ id: cName, name: cName, grade: g, homeroomTeacher: 'Chưa phân công' });
-      });
-    });
-    return sortClasses(allDefaults);
+    return realClasses;
   }
 
   // === MODAL 1: RÚT NGẪU NHIÊN TỪ NGÂN HÀNG ĐỀ ===
@@ -22175,17 +22155,23 @@ render_ai_geometry(dom) {
                   <span style="font-size:0.7rem; color:#64748b;">▼</span>
                 </button>
                 <div id="dropdown-popover-class" class="popover-dropdown" style="display:none; position:absolute; top:calc(100% + 4px); left:0; width:100%; max-height:200px; overflow-y:auto; background:#ffffff; border:1.5px solid #cbd5e1; border-radius:12px; box-shadow:0 12px 30px rgba(0,0,0,0.15); z-index:999999; padding:0.5rem;">
-                  <label style="display:flex; align-items:center; gap:0.55rem; padding:0.45rem 0.55rem; border-radius:8px; cursor:pointer; font-size:0.83rem; background:#f0fdf4; margin-bottom:0.3rem;">
-                    <input type="checkbox" id="chk-class-all" checked style="width:16px; height:16px; accent-color:#059669;">
-                    <strong style="color:#166534;">☑ Chọn Tất Cả Lớp</strong>
-                  </label>
-                  <hr style="margin:0.25rem 0; border:none; border-top:1px solid #e2e8f0;">
-                  ${classes.map(c => `
-                    <label style="display:flex; align-items:center; gap:0.55rem; padding:0.4rem 0.55rem; border-radius:6px; cursor:pointer; font-size:0.83rem; color:#334155;">
-                      <input type="checkbox" class="chk-class-item" value="${c.id}" checked style="width:16px; height:16px; accent-color:#059669;">
-                      <span>Lớp ${c.name || c.id}</span>
+                  ${classes.length > 0 ? `
+                    <label style="display:flex; align-items:center; gap:0.55rem; padding:0.45rem 0.55rem; border-radius:8px; cursor:pointer; font-size:0.83rem; background:#f0fdf4; margin-bottom:0.3rem;">
+                      <input type="checkbox" id="chk-class-all" checked style="width:16px; height:16px; accent-color:#059669;">
+                      <strong style="color:#166534;">☑ Chọn Tất Cả Lớp</strong>
                     </label>
-                  `).join('')}
+                    <hr style="margin:0.25rem 0; border:none; border-top:1px solid #e2e8f0;">
+                    ${classes.map(c => `
+                      <label style="display:flex; align-items:center; gap:0.55rem; padding:0.4rem 0.55rem; border-radius:6px; cursor:pointer; font-size:0.83rem; color:#334155;">
+                        <input type="checkbox" class="chk-class-item" value="${c.id}" checked style="width:16px; height:16px; accent-color:#059669;">
+                        <span>Lớp ${c.name || c.id}</span>
+                      </label>
+                    `).join('')}
+                  ` : `
+                    <div style="padding:0.55rem; color:#64748b; font-size:0.8rem; text-align:center;">
+                      Chưa có lớp học nào. Hãy vào Quản lý Lớp học để đẩy danh sách lớp của trường.
+                    </div>
+                  `}
                 </div>
               </div>
             </div>
@@ -22677,11 +22663,24 @@ render_ai_geometry(dom) {
 
     const subjects = (typeof db !== 'undefined' && db.getSubjects) ? db.getSubjects() : [];
     const subObj = subjects.find(s => s.id === subjectId) || { name: 'Môn học' };
+    const allRealClasses = this._getSelectableClasses();
     const subGradeMatch = String(subjectId || '').match(/[6-9]/);
-    const initialGrade = subGradeMatch ? subGradeMatch[0] : '6';
+    const initialGrade = subGradeMatch
+      ? subGradeMatch[0]
+      : ((allRealClasses[0] && allRealClasses[0].grade && /^[6-9]$/.test(String(allRealClasses[0].grade)))
+        ? String(allRealClasses[0].grade)
+        : '6');
     const classes = this._getSelectableClasses(initialGrade);
-    const buildFileClassOptionsHtml = (list) => (list && list.length > 0 ? list : this._getSelectableClasses(initialGrade))
-      .map(c => `<option value="${c.id}">Lớp ${c.name || c.id}</option>`).join('');
+    const buildFileClassOptionsHtml = (list, gVal) => {
+      if (list && list.length > 0) {
+        return list.map(c => `<option value="${c.id}">Lớp ${c.name || c.id}</option>`).join('');
+      }
+      const totalReal = this._getSelectableClasses();
+      if (totalReal.length === 0) {
+        return `<option value="">-- Chưa có lớp nào (vui lòng thêm/nhập lớp) --</option>`;
+      }
+      return `<option value="">-- Khối ${gVal || initialGrade} chưa có lớp nào --</option>`;
+    };
 
     const isExamContext = typeof isExamParam === 'boolean' ? isExamParam : (Boolean(this.currentExamSubject) || this.currentTab === 'exams' || Boolean(this.currentExamSubTab));
     const titleLabelText = isExamContext ? 'Tên / Tiêu Đề Đề Kiểm Tra:' : 'Tên / Tiêu Đề Bài Tập:';
@@ -22738,7 +22737,7 @@ render_ai_geometry(dom) {
             <div>
               <label style="font-weight: 500; font-size:0.83rem; color:#1e293b; display:block; margin-bottom:0.3rem;">Chọn Lớp Giao Bài:</label>
               <select id="rand-file-class" style="width:100%; padding:0.55rem; border-radius:8px; border:1.5px solid #cbd5e1; font-weight: 400; background:#fff;">
-                ${buildFileClassOptionsHtml(classes)}
+                ${buildFileClassOptionsHtml(classes, initialGrade)}
               </select>
             </div>
           </div>
@@ -22871,7 +22870,7 @@ render_ai_geometry(dom) {
       if (!classSelect) return;
       const list = this._getSelectableClasses(gVal);
       const prevVal = classSelect.value;
-      classSelect.innerHTML = buildFileClassOptionsHtml(list);
+      classSelect.innerHTML = buildFileClassOptionsHtml(list, gVal);
       const kept = list.find(c => c.id === prevVal);
       classSelect.value = kept ? kept.id : (list[0] ? list[0].id : '');
     };
@@ -23053,7 +23052,7 @@ render_ai_geometry(dom) {
       e.preventDefault();
       const title = modal.querySelector('#rand-file-asm-title').value.trim();
       const grade = modal.querySelector('#rand-file-grade').value || '6';
-      const classId = (modal.querySelector('#rand-file-class')?.value || `${grade}A1`).trim();
+      const classId = (modal.querySelector('#rand-file-class')?.value || '').trim();
       const count = parseInt(modal.querySelector('#rand-file-q-count').value, 10);
       if (!Number.isFinite(count) || count < 1) {
         this.showToast('⚠️ Vui lòng nhập số câu cần rút hợp lệ (>= 1)!', 'warning');
@@ -23116,12 +23115,14 @@ render_ai_geometry(dom) {
         isQuizizz: isQuizizzMode,
         targetGradeColumn: fileTargetCol,
         examMode: fileExamModeVal,
-        description: `Bài tập rút từ tệp ${finalPicked.length} câu - Khối ${grade} (Lớp ${classId})`,
+        description: classId
+          ? `Bài tập rút từ tệp ${finalPicked.length} câu - Khối ${grade} (Lớp ${classId})`
+          : `Bài tập rút từ tệp ${finalPicked.length} câu - Khối ${grade}`,
         subjectId,
         grade,
-        classId: isExamContext ? null : classId,
-        classIds: isExamContext ? [] : [classId],
-        targetClasses: isExamContext ? [] : [classId],
+        classId: (isExamContext || !classId) ? null : classId,
+        classIds: (isExamContext || !classId) ? [] : [classId],
+        targetClasses: (isExamContext || !classId) ? [] : [classId],
         questionIds: finalPicked.map(q => q.id),
         questionsList: finalPicked.map(q => q.id),
         questions: finalPicked,
@@ -24647,7 +24648,7 @@ render_ai_geometry(dom) {
 
               <!-- 4-Column Horizontal Layout for Grades 6, 7, 8, 9 from Left to Right -->
               <div style="max-height:300px; overflow-y:auto; background:#ffffff; border:1.5px solid #cbd5e1; border-radius:12px; padding:0.65rem; display:grid; grid-template-columns: repeat(4, 1fr); gap:0.5rem; box-shadow:inset 0 2px 4px rgba(0,0,0,0.03);">
-                ${sortedGradeKeys.map(gKey => {
+                ${sortedGradeKeys.length > 0 ? sortedGradeKeys.map(gKey => {
                   const gClasses = gradesMap[gKey];
                   const cleanKey = gKey.replace(/\s+/g, '_');
                   const selectedInGrade = gClasses.filter(c => (asm.classIds && asm.classIds.includes(c.id)) || (asm.classId === c.id)).length;
@@ -24691,7 +24692,11 @@ render_ai_geometry(dom) {
                       </div>
                     </div>
                   `;
-                }).join('')}
+                }).join('') : `
+                  <div style="grid-column: span 4; text-align:center; padding:1.25rem; color:#64748b; font-size:0.85rem;">
+                    🏫 Chưa có lớp học nào trong hệ thống. Vui lòng vào <strong>Danh mục → Lớp học</strong> để thêm hoặc nhập danh sách lớp của trường.
+                  </div>
+                `}
               </div>
             </div>
 
@@ -25935,29 +25940,38 @@ render_ai_geometry(dom) {
   showAddClassModal() {
     const grade = prompt('Chọn Khối (6, 7, 8, 9):', '6');
     if (!grade) return;
-    const name = prompt('Nhập tên lớp học (VD: 6A, 6B, 7A):', grade + 'A');
+    const name = prompt('Nhập tên lớp học (VD: 6A, 6A1, 7A):', grade + 'A');
     if (!name) return;
 
     const teachers = db.getTeachers ? (db.getTeachers() || []) : [];
-    const teacherNames = ['Chu Văn Giáp', 'Cao Thị Ngọc Châu', 'Trần Thanh Xuân', 'Lê Thị Liên Hương', 'Nông Văn Dũng'];
+    const teacherNames = [];
     teachers.forEach(t => { if (t.name && !teacherNames.includes(t.name)) teacherNames.push(t.name); });
-    const teacherListStr = teacherNames.map((tn, idx) => (idx + 1) + '. ' + tn).join('\n');
+    const teacherListStr = teacherNames.length > 0
+      ? teacherNames.map((tn, idx) => (idx + 1) + '. ' + tn).join('\n') + '\n\nNhập tên Giáo viên chủ nhiệm (hoặc để Chưa phân công):'
+      : 'Chưa có giáo viên trong hệ thống. Nhập tên Giáo viên chủ nhiệm (hoặc để Chưa phân công):';
 
-    const teacherChoice = prompt('Chọn Giáo viên chủ nhiệm cho lớp ' + name + ':\n\n' + teacherListStr + '\n\nNhập tên Giáo viên chủ nhiệm:', teacherNames[0]);
-    if (!teacherChoice) return;
+    const teacherChoice = prompt('Chọn Giáo viên chủ nhiệm cho lớp ' + name + ':\n\n' + teacherListStr, teacherNames[0] || 'Chưa phân công');
+    if (teacherChoice === null) return;
+    const cleanGvcn = teacherChoice.trim() || 'Chưa phân công';
 
-    if (!db.state.classesList) db.state.classesList = [];
-    const newC = {
-      id: 'cls_' + Date.now(),
-      grade: grade,
-      name: name,
-      homeroomTeacher: teacherChoice,
-      studentCount: 35
-    };
-    db.state.classesList.push(newC);
-    db.save();
+    const cleanName = name.replace(/^Lớp\s+/i, '').trim();
+    if (typeof db.addClass === 'function') {
+      db.addClass({ grade, name: cleanName, homeroomTeacher: cleanGvcn, _userCreated: true });
+    } else {
+      if (!db.state.classesList) db.state.classesList = [];
+      db.state._demoClassesCleanedV2 = true;
+      db.state.classesList.push({
+        id: 'cls_' + Date.now(),
+        grade: grade,
+        name: cleanName,
+        homeroomTeacher: cleanGvcn,
+        studentCount: 0,
+        _userCreated: true
+      });
+      db.save();
+    }
 
-    this.showToast('➕ Đã thêm mới lớp học [' + name + '] với GVCN ' + teacherChoice + '!');
+    this.showToast('➕ Đã thêm mới lớp học [' + cleanName + '] với GVCN ' + cleanGvcn + '!');
     const viewport = document.getElementById('viewport') || document.getElementById('main-viewport');
     if (viewport) this.render_classes(viewport);
   }
@@ -25971,15 +25985,16 @@ render_ai_geometry(dom) {
     if (!newName) return;
 
     const teachers = db.getTeachers ? (db.getTeachers() || []) : [];
-    const teacherNames = ['Chu Văn Giáp', 'Cao Thị Ngọc Châu', 'Trần Thanh Xuân', 'Lê Thị Liên Hương', 'Nông Văn Dũng'];
+    const teacherNames = [];
     teachers.forEach(t => { if (t.name && !teacherNames.includes(t.name)) teacherNames.push(t.name); });
 
-    const newTeacher = prompt('Sửa Giáo viên chủ nhiệm:', c.homeroomTeacher || teacherNames[0]);
-    if (!newTeacher) return;
+    const newTeacher = prompt('Sửa Giáo viên chủ nhiệm:', c.homeroomTeacher || teacherNames[0] || 'Chưa phân công');
+    if (newTeacher === null) return;
 
     c.grade = newGrade;
     c.name = newName;
-    c.homeroomTeacher = newTeacher;
+    c.homeroomTeacher = newTeacher.trim() || 'Chưa phân công';
+    c._userCreated = true;
     db.save();
 
     this.showToast('✏️ Đã lưu chỉnh sửa lớp học [' + newName + ']!');
@@ -26023,7 +26038,7 @@ render_ai_geometry(dom) {
     if (activeRole === 'admin' || username === 'admin' || username === 'quantri') {
       const validAdminPwd = (typeof db !== 'undefined' && db.getAdminPassword) ? db.getAdminPassword() : 'admin123';
       if ((username === 'admin' || username === 'quantri') && (password === validAdminPwd)) {
-        this.currentUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: ['6A', '6B', '7A', '7B', '8A', '9A'] };
+        this.currentUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: [] };
         this.authenticatedUserRole = 'admin';
         this.currentRole = 'admin';
 
@@ -26307,8 +26322,10 @@ render_ai_geometry(dom) {
                 name: className,
                 grade: grade || className.charAt(0) || '6',
                 homeroomTeacher: homeroomTeacher || 'Chưa phân công',
-                studentCount: 0
+                studentCount: 0,
+                _userCreated: true
               };
+              if (db.state) db.state._demoClassesCleanedV2 = true;
               if (db.addClass) {
                 db.addClass(newClass);
               } else {
@@ -26598,7 +26615,7 @@ render_ai_geometry(dom) {
     if (activeRole === 'admin' || username === 'admin' || username === 'quantri') {
       const validAdminPwd = (typeof db !== 'undefined' && db.getAdminPassword) ? db.getAdminPassword() : 'admin123';
       if ((username === 'admin' || username === 'quantri') && (password === validAdminPwd || password === 'admin123' || password === '123456')) {
-        this.currentUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: ['6A', '6B', '7A', '7B', '8A', '9A'] };
+        this.currentUser = { id: 'admin', name: 'Quản trị viên', role: 'admin', subjectId: 'toan', classes: [] };
         this.authenticatedUserRole = 'admin';
         this.currentRole = 'admin';
 
@@ -28591,12 +28608,6 @@ render_ai_geometry(dom) {
         classMap.set(cName, { id: cName, name: cName, grade: grade });
       }
     });
-
-    if (classMap.size === 0) {
-      ['6A', '6B', '7A', '7B', '8A', '8B', '9A', '9B'].forEach(cName => {
-        classMap.set(cName, { id: cName, name: cName, grade: cName.charAt(0) });
-      });
-    }
 
     const allClasses = Array.from(classMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi', { numeric: true }));
 
@@ -33115,7 +33126,9 @@ LMSApp.prototype.render_ai_picker = function(dom) {
           <div>
             <label style="display: block; font-size: 0.76rem; font-weight: 800; color: #64748b; margin-bottom: 0.3rem; text-transform: uppercase;">🏫 Chọn Lớp Học:</label>
             <select id="ai-picker-select-class" style="padding: 0.55rem 0.9rem; border-radius: 10px; border: 1.5px solid #cbd5e1; font-weight: 700; font-size: 0.88rem; color: #1e293b; background: #f8fafc; cursor: pointer; outline: none;">
-              ${classesList.map(c => `<option value="${c.name || c.id}" ${(c.name || c.id) === currentClassId ? 'selected' : ''}>Lớp ${c.name || c.id} (${studentsList.filter(s => (s.classId || '6A') === (c.name || c.id)).length || 35} học sinh)</option>`).join('')}
+              ${classesList.length > 0
+                ? classesList.map(c => `<option value="${c.name || c.id}" ${(c.name || c.id) === currentClassId ? 'selected' : ''}>Lớp ${c.name || c.id} (${studentsList.filter(s => s.classId === (c.name || c.id)).length} học sinh)</option>`).join('')
+                : `<option value="">-- Chưa có lớp nào --</option>`}
             </select>
           </div>
 

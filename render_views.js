@@ -106,14 +106,14 @@ function attachRenderMethods(LMSApp) {
     // 🌟 GIAO DIỆN BẢNG ĐIỀU KHIỂN & THỐNG KÊ TOÀN DIỆN CHO GIÁO VIÊN
     // =========================================================================
     if (isTeacherRole) {
-      const teacher = this.currentUser || { name: 'Thầy/Cô Giáo Viên', subjectId: 'toan', classes: ['6A', '6B', '7A'] };
+      const teacher = this.currentUser || { name: 'Thầy/Cô Giáo Viên', subjectId: 'toan', classes: [] };
       const teacherName = teacher.name || teacher.fullName || 'Thầy/Cô Giáo Viên';
       const subjectId = teacher.subjectId || 'toan';
       
       const allSubjects = (typeof db !== 'undefined' && db.getSubjects) ? db.getSubjects() : [];
       const subObj = allSubjects.find(s => s.id === subjectId) || { name: 'Toán học', icon: '📐' };
       
-      const assignedClasses = (teacher.classes && teacher.classes.length > 0) ? teacher.classes : ['6A', '6B', '7A'];
+      const assignedClasses = (teacher.classes && teacher.classes.length > 0) ? teacher.classes : [];
       const allClasses = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
       const homeroomClass = allClasses.find(c => c.homeroomTeacherId === teacher.id || c.homeroomTeacher === teacherName);
       
@@ -1189,15 +1189,22 @@ function attachRenderMethods(LMSApp) {
   LMSApp.prototype.render_classes = function(dom) {
     const classes = (typeof db !== 'undefined' && db.getClassesList) ? db.getClassesList() : (db.state.classesList || []);
     const teachers = db.getTeachers ? (db.getTeachers() || []) : [];
-    const teacherNames = ['Chu Văn Giáp', 'Cao Thị Ngọc Châu', 'Trần Thanh Xuân', 'Lê Thị Liên Hương', 'Nông Văn Dũng'];
+    const teacherNames = [];
     teachers.forEach(t => { if (t.name && !teacherNames.includes(t.name)) teacherNames.push(t.name); });
+    classes.forEach(c => {
+      if (c && c.homeroomTeacher && c.homeroomTeacher !== 'Chưa phân công' && !teacherNames.includes(c.homeroomTeacher)) {
+        teacherNames.push(c.homeroomTeacher);
+      }
+    });
 
     const filterGrade = this.classFilterGrade || 'all';
     const filterClassName = this.classFilterName || 'all';
     const filterTeacher = this.classFilterTeacher || 'all';
 
     const filteredClasses = classes.filter(c => {
-      const matchGrade = filterGrade === 'all' || c.grade === filterGrade;
+      const cGradeNum = String(c.grade || '').replace(/\D/g, '');
+      const fGradeNum = String(filterGrade).replace(/\D/g, '');
+      const matchGrade = filterGrade === 'all' || (fGradeNum && cGradeNum === fGradeNum) || String(c.grade) === filterGrade;
       const matchName = filterClassName === 'all' || c.name === filterClassName;
       const matchTeacher = filterTeacher === 'all' || c.homeroomTeacher === filterTeacher;
       return matchGrade && matchName && matchTeacher;
@@ -1276,7 +1283,7 @@ function attachRenderMethods(LMSApp) {
                   <td style="padding: 0.75rem 1.25rem; font-weight: 800; color: #0f172a;">${c.homeroomTeacher || 'Chưa phân công'}</td>
                 </tr>
               `).join('') : `
-                <tr><td colspan="6" style="text-align: center; padding: 3rem; color: #94a3b8; font-weight: 700;">Không tìm thấy lớp học nào phù hợp.</td></tr>
+                <tr><td colspan="6" style="text-align: center; padding: 3rem; color: #64748b; font-weight: 700;">Chưa có lớp học nào. Nhấn <strong>"➕ Thêm mới lớp học"</strong> hoặc <strong>"📥 Nhập lớp từ Excel"</strong> để đẩy danh sách lớp của trường.</td></tr>
               `}
             </tbody>
           </table>
@@ -1461,7 +1468,7 @@ function attachRenderMethods(LMSApp) {
 
   const classesList = db.state.classesList || [];
   const subjectsList = db.state.subjectsList || [];
-  const currentClassId = this._aiPickerSelectedClass || (classesList[0] ? classesList[0].name : '6A');
+  const currentClassId = this._aiPickerSelectedClass || (classesList[0] ? classesList[0].name : '');
   const currentSubjectId = this._aiPickerSelectedSubject || 'toan';
   const currentCamMode = this._aiPickerCamMode || 'webcam';
 
@@ -1894,8 +1901,10 @@ LMSApp.prototype.selectAiStudent = function(studentId) {
   // 🌟 1. SỔ LIÊN LẠC & TIN NHẮN PHỤ HUYNH CHO GIÁO VIÊN (render_messages)
   // =========================================================================
   LMSApp.prototype.render_messages = function(dom) {
-    const classes = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
-    const selectedClassId = this._messagesSelectedClass || (classes.length > 0 ? (classes[0].name || classes[0].id) : '6A');
+    const classes = (typeof this._getSelectableClasses === 'function')
+      ? this._getSelectableClasses()
+      : ((typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : []);
+    const selectedClassId = this._messagesSelectedClass || (classes.length > 0 ? (classes[0].name || classes[0].id) : '');
     const allStudents = (typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : [];
     const classStudents = allStudents.filter(s => (s.classId === selectedClassId || s.classId === selectedClassId.replace('Lớp ', '')));
 

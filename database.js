@@ -2130,6 +2130,7 @@ class LMSDatabase {
           }
 
           this.state = remoteState;
+          this._migrateDemoClasses();
           this.initUserGroupsAndPermissions();
           try { localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch(e) {}
 
@@ -2694,32 +2695,46 @@ class LMSDatabase {
   
   _migrateDemoClasses() {
     if (!this.state) this.state = {};
-    const demoClassIds = new Set(['cls_6a', 'cls_6b', 'cls_7a', 'cls_8a', 'cls_9a', '6A', '6B', '7A', '8A', '9A']);
-    const demoTeachers = new Set(['Chu Văn Giáp', 'Cao Thị Ngọc Châu', 'Trần Thanh Xuân', 'Lê Thị Liên Hương', 'Nông Văn Dũng']);
-    if (Array.isArray(this.state.classesList)) {
-      this.state.classesList = this.state.classesList.filter(c => {
-        if (!c) return false;
-        if (demoClassIds.has(c.id) || demoClassIds.has(c.name)) {
-          if (!c.homeroomTeacher || demoTeachers.has(c.homeroomTeacher)) {
-            return false;
-          }
-        }
-        return true;
-      });
-    } else {
-      this.state.classesList = [];
-    }
+    if (!Array.isArray(this.state.classesList)) this.state.classesList = [];
+    if (!Array.isArray(this.state.classes)) this.state.classes = [];
 
-    if (Array.isArray(this.state.classes)) {
-      this.state.classes = this.state.classes.filter(c => {
-        if (!c) return false;
-        if (demoClassIds.has(c.id) || demoClassIds.has(c.name)) {
-          return false;
-        }
-        return true;
-      });
-    } else {
-      this.state.classes = [];
+    // Đã dọn lớp demo rồi (hoặc trường đã tự nạp lớp) thì KHÔNG xóa lớp người dùng đẩy vào (kể cả 6A, 7A, 8A, 9A)
+    if (this.state._demoClassesCleanedV2) return;
+
+    const demoClassIds = new Set([
+      'cls_6a', 'cls_6b', 'cls_6c', 'cls_7a', 'cls_7b', 'cls_7c',
+      'cls_8a', 'cls_8b', 'cls_8c', 'cls_9a', 'cls_9b', 'cls_9c',
+      '6A', '6B', '6C', '7A', '7B', '7C', '8A', '8B', '8C', '9A', '9B', '9C',
+      '6A1', '6A2', '6A3', '6A4', '7A1', '7A2', '7B1', '7B2', '7B3', '7B4',
+      '8A1', '8A2', '8C1', '8C2', '8C3', '8C4', '9A1', '9A2', '9D1', '9D2', '9D3', '9D4'
+    ]);
+    const demoTeachers = new Set(['Chu Văn Giáp', 'Cao Thị Ngọc Châu', 'Trần Thanh Xuân', 'Lê Thị Liên Hương', 'Nông Văn Dũng']);
+    const activeStudentClasses = new Set(
+      (Array.isArray(this.state.students) ? this.state.students : [])
+        .map(s => s && String(s.classId || s.className || '').replace(/^Lớp\s*/i, '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+
+    const isDemoEntry = (c) => {
+      if (!c) return true;
+      if (c._userCreated) return false;
+      const cid = String(c.id || '').trim();
+      const cname = String(c.name || '').replace(/^Lớp\s*/i, '').trim();
+      const normName = cname.toUpperCase();
+      if (activeStudentClasses.has(normName) || activeStudentClasses.has(cid.toUpperCase())) return false;
+      const gv = String(c.homeroomTeacher || '').trim();
+      const hasDemoTeacher = demoTeachers.has(gv);
+      const isDefaultGv = !gv || gv === 'Chưa phân công' || hasDemoTeacher;
+      return (demoClassIds.has(cid) || demoClassIds.has(cname) || demoClassIds.has(normName)) && isDefaultGv;
+    };
+
+    const prevLen = this.state.classesList.length + this.state.classes.length;
+    this.state.classesList = this.state.classesList.filter(c => !isDemoEntry(c));
+    this.state.classes = this.state.classes.filter(c => !isDemoEntry(c));
+    this.state._demoClassesCleanedV2 = true;
+
+    if (this.state.classesList.length + this.state.classes.length !== prevLen) {
+      try { localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch(e) {}
     }
   }
 
@@ -3267,7 +3282,8 @@ class LMSDatabase {
     const homeroomTeacher = cls.homeroomTeacher || 'Chưa phân công';
 
     const existingIdx = this.state.classesList.findIndex(c => (c.name || '').toUpperCase() === name.toUpperCase() || c.id === id);
-    const newCls = { id, name, grade, homeroomTeacher, studentCount: cls.studentCount || 0 };
+    const newCls = { id, name, grade, homeroomTeacher, studentCount: cls.studentCount || 0, _userCreated: true };
+    this.state._demoClassesCleanedV2 = true;
 
     if (existingIdx !== -1) {
       this.state.classesList[existingIdx] = { ...this.state.classesList[existingIdx], ...newCls };
