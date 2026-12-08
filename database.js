@@ -2461,8 +2461,10 @@ class LMSDatabase {
             remoteState.teachers = [];
           }
 
-          // 2. Lớp học: Nhận 100% từ máy chủ
-          const rawCls = Array.isArray(remoteState.classesList) ? remoteState.classesList : (Array.isArray(remoteState.classes) ? remoteState.classes : []);
+          // 2. Lớp học: Nhận 100% từ máy chủ (ưu tiên mảng không rỗng)
+          const rawCls = (Array.isArray(remoteState.classesList) && remoteState.classesList.length > 0)
+            ? remoteState.classesList
+            : (Array.isArray(remoteState.classes) ? remoteState.classes : []);
           const cMap = new Map();
           rawCls.forEach(c => {
             if (!c) return;
@@ -2613,6 +2615,7 @@ class LMSDatabase {
 
           this.state = remoteState;
           this._hasUnsyncedLocalChanges = false;
+          this._migrateDemoTeachersAndStudents();
           this._migrateDemoClasses();
           this.initUserGroupsAndPermissions();
           this._persistLocalState(this.state);
@@ -2826,30 +2829,9 @@ class LMSDatabase {
     }
 
     if (!this.state.users || this.state.users.length === 0) {
-      const teachers = this.getTeachers ? (this.getTeachers() || []) : [];
-      const defaultUsers = [
-        { id: 'usr_1', name: 'Cao Thị Ngọc Châu', username: 'thcsamtl_chau', groupId: 'giaovien', status: 'active', phone: '0912345671', email: 'chau.ctn@amatranglong.edu.vn' },
-        { id: 'usr_2', name: 'Trần Thanh Xuân', username: 'thcsamtl_xuan', groupId: 'giaovien', status: 'active', phone: '0912345672', email: 'xuan.tt@amatranglong.edu.vn' },
-        { id: 'usr_3', name: 'Lê Thị Liên Hương', username: 'thcsamtl_lienhuong', groupId: 'bgh', status: 'active', phone: '0912345673', email: 'huong.ltl@amatranglong.edu.vn' },
-        { id: 'usr_4', name: 'Chu Văn Giáp', username: 'thcsamtl_giap', groupId: 'admin', status: 'active', phone: '0397800689', email: 'giap.cv@amatranglong.edu.vn' }
+      this.state.users = [
+        { id: 'usr_admin', name: 'Quản trị viên hệ thống', username: 'admin', groupId: 'admin', status: 'active', phone: '', email: '' }
       ];
-
-      teachers.forEach((t, idx) => {
-        if (!defaultUsers.some(u => u.name === t.name)) {
-          const un = 'thcsamtl_' + (t.id || 'user_' + idx);
-          defaultUsers.push({
-            id: 'usr_' + (defaultUsers.length + 1),
-            name: t.name,
-            username: un,
-            groupId: 'giaovien',
-            status: 'active',
-            phone: t.phone || '090512345' + idx,
-            email: un + '@amatranglong.edu.vn'
-          });
-        }
-      });
-
-      this.state.users = defaultUsers;
     }
     this.syncAllUsersFromEntities();
   }
@@ -2990,6 +2972,7 @@ class LMSDatabase {
       }
     }
 
+    this._migrateDemoTeachersAndStudents();
     this.initUserGroupsAndPermissions();
     // Migration: ensure all teachers have username & password saved
     this._migrateTeacherCredentials();
@@ -2998,7 +2981,6 @@ class LMSDatabase {
     this._migrateUploadedFiles();
     this._migrateDefaultExams();
     this._migrateAssignmentsAndSubmissions();
-    this._migrateDemoTeachersAndStudents();
     this._migrateDemoClasses();
     this._migrateRemainingDemoData();
     this.cleanupDuplicateEntities();
@@ -3017,7 +2999,9 @@ class LMSDatabase {
 
   cleanupDuplicateClasses() {
     if (!this.state) return;
-    const list = Array.isArray(this.state.classesList) ? this.state.classesList : (Array.isArray(this.state.classes) ? this.state.classes : []);
+    const list = (Array.isArray(this.state.classesList) && this.state.classesList.length > 0)
+      ? this.state.classesList
+      : (Array.isArray(this.state.classes) ? this.state.classes : []);
     const map = new Map();
     list.forEach(c => {
       if (!c) return;
@@ -3040,13 +3024,15 @@ class LMSDatabase {
           id: norm,
           name: rawName,
           grade: cleanGrade,
-          homeroomTeacher: homeroom || 'Chưa phân công'
+          homeroomTeacher: homeroom || 'Chưa phân công',
+          _userCreated: c._userCreated !== false
         });
       } else {
         const ex = map.get(norm);
         if ((!ex.homeroomTeacher || ex.homeroomTeacher === 'Chưa phân công') && homeroom) {
           ex.homeroomTeacher = homeroom;
         }
+        if (c._userCreated !== false) ex._userCreated = true;
       }
     });
 
@@ -3058,7 +3044,8 @@ class LMSDatabase {
       id: c.name,
       name: c.name,
       grade: parseInt(String(c.grade).replace(/\D/g, '')) || 6,
-      homeroomTeacher: c.homeroomTeacher || 'Chưa phân công'
+      homeroomTeacher: c.homeroomTeacher || 'Chưa phân công',
+      _userCreated: c._userCreated !== false
     }));
   }
 
@@ -3274,6 +3261,38 @@ class LMSDatabase {
     if (!Array.isArray(this.state.parents)) this.state.parents = [];
     if (!Array.isArray(this.state.attendance)) this.state.attendance = [];
     if (!Array.isArray(this.state.users)) this.state.users = [];
+
+    // Dọn các tài khoản giáo viên/BGH mẫu cũ (usr_1..usr_4) nếu chưa có hồ sơ giáo viên thực tế
+    if (this.state.teachers.length === 0 && !this.state._demoUsersCleanedV1) {
+      const legacyDemoIds = new Set(['usr_1', 'usr_2', 'usr_3', 'usr_4']);
+      const legacyDemoUsernames = new Set(['thcsamtl_chau', 'thcsamtl_xuan', 'thcsamtl_lienhuong', 'thcsamtl_giap']);
+      const prevLen = this.state.users.length;
+      this.state.users = this.state.users.filter(u => {
+        if (!u) return false;
+        const uid = String(u.id || '').trim();
+        const uname = String(u.username || '').trim().toLowerCase();
+        if ((legacyDemoIds.has(uid) || legacyDemoUsernames.has(uname)) && !u.refId) {
+          return false;
+        }
+        return true;
+      });
+      this.state._demoUsersCleanedV1 = true;
+      if (this.state.users.length === 0) {
+        this.state.users = [
+          { id: 'usr_admin', name: 'Quản trị viên hệ thống', username: 'admin', groupId: 'admin', status: 'active', phone: '', email: '' }
+        ];
+      }
+      if (this.state.users.length !== prevLen) {
+        try { if (typeof localStorage !== 'undefined') localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch (e) {}
+      }
+    }
+
+    // Dọn dữ liệu mẫu cũ trong Thùng rác hệ thống nếu còn sót
+    if (Array.isArray(this.state.recycleBin) && this.state.recycleBin.length > 0 && !this.state._demoRecycleCleanedV1) {
+      const demoTrashNames = new Set(['Phạm Minh Nhật (Lớp 6A)', 'Bài 3: Phép cộng và phép trừ số tự nhiên', 'Câu 12: Tìm x biết x + 15 = 45']);
+      this.state.recycleBin = this.state.recycleBin.filter(r => r && !demoTrashNames.has(r.itemName));
+      this.state._demoRecycleCleanedV1 = true;
+    }
   }
 
   _migrateAssignmentsAndSubmissions() {
@@ -3368,36 +3387,7 @@ class LMSDatabase {
   getRecycleBin() {
     if (!this.state) this.state = {};
     if (!this.state.recycleBin || !Array.isArray(this.state.recycleBin)) {
-      this.state.recycleBin = [
-        {
-          id: 'trash_st_1',
-          itemType: 'Học sinh',
-          targetTable: 'students',
-          itemName: 'Phạm Minh Nhật (Lớp 6A)',
-          originalData: { id: 'hs_6a_99', name: 'Phạm Minh Nhật', classId: '6A', dob: '2014-07-07', gender: 'Nam' },
-          deletedAt: new Date(Date.now() - 3600000 * 5).toISOString(),
-          deletedBy: 'Giáo viên Hương'
-        },
-        {
-          id: 'trash_les_1',
-          itemType: 'KHBD / Bài giảng',
-          targetTable: 'lessons',
-          itemName: 'Bài 3: Phép cộng và phép trừ số tự nhiên',
-          originalData: { id: 'les_math_3', title: 'Bài 3: Phép cộng và phép trừ số tự nhiên', subjectId: 'toan', grade: 6 },
-          deletedAt: new Date(Date.now() - 3600000 * 24).toISOString(),
-          deletedBy: 'Giáo viên Giáp'
-        },
-        {
-          id: 'trash_q_1',
-          itemType: 'Câu hỏi',
-          targetTable: 'questions',
-          itemName: 'Câu 12: Tìm x biết x + 15 = 45',
-          originalData: { id: 'q_math_12', text: 'Tìm x biết x + 15 = 45', type: 'mcq', answer: 'B' },
-          deletedAt: new Date(Date.now() - 3600000 * 48).toISOString(),
-          deletedBy: 'Quản trị viên Admin'
-        }
-      ];
-      if (this.save) this.save();
+      this.state.recycleBin = [];
     }
     return this.state.recycleBin;
   }
@@ -3614,6 +3604,12 @@ class LMSDatabase {
     this.state.submissions = [];
     this.state.examAttempts = [];
     this.state.attendance = [];
+    this.state.recycleBin = [];
+    this.state.users = [
+      { id: 'usr_admin', name: 'Quản trị viên hệ thống', username: 'admin', groupId: 'admin', status: 'active', phone: '', email: '' }
+    ];
+    this.state._demoUsersCleanedV1 = true;
+    this.state._demoClassesCleanedV2 = true;
     this.state._clearedAt = Date.now();
     this.state._lastModified = Date.now();
     this._hasUnsyncedLocalChanges = false;
@@ -3662,32 +3658,111 @@ class LMSDatabase {
     this.save();
   }
 
-  importData(jsonData) {
+  _prepareImportedState(jsonData) {
     try {
       const parsed = typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData;
-      if (parsed && typeof parsed === 'object' && (parsed.schoolInfo || parsed.classesList || parsed.students || parsed.teachers)) {
+      if (parsed && typeof parsed === 'object' && (
+        parsed.schoolInfo || parsed.classesList || parsed.classes ||
+        parsed.students || parsed.teachers || parsed.exams || parsed.users
+      )) {
+        const base = (typeof INITIAL_STATE !== 'undefined') ? JSON.parse(JSON.stringify(INITIAL_STATE)) : {};
+        Object.keys(base).forEach(k => {
+          if (parsed[k] === undefined || parsed[k] === null) {
+            parsed[k] = base[k];
+          }
+        });
+
+        // Bảo toàn danh sách lớp học trong file sao lưu (kể cả khi chỉ có classes hoặc chỉ có students)
+        const rawCls = (Array.isArray(parsed.classesList) && parsed.classesList.length > 0)
+          ? parsed.classesList
+          : (Array.isArray(parsed.classes) ? parsed.classes : []);
+        const clsList = rawCls.map(c => ({ ...c, _userCreated: true }));
+        if (clsList.length === 0 && Array.isArray(parsed.students) && parsed.students.length > 0) {
+          const seenCls = new Set();
+          parsed.students.forEach(s => {
+            if (!s) return;
+            const cName = String(s.classId || s.className || s.class || '').replace(/^Lớp\s*/i, '').trim();
+            const key = cName.toUpperCase();
+            if (!key || seenCls.has(key)) return;
+            seenCls.add(key);
+            const m = key.match(/\d+/);
+            clsList.push({
+              id: key,
+              name: cName,
+              grade: 'Khối ' + (m ? m[0] : '6'),
+              homeroomTeacher: 'Chưa phân công',
+              _userCreated: true
+            });
+          });
+        }
+        parsed.classesList = clsList;
+        parsed.classes = clsList.map(c => ({
+          id: c.name || c.id,
+          name: c.name || c.id,
+          grade: parseInt(String(c.grade).replace(/\D/g, ''), 10) || 6,
+          homeroomTeacher: c.homeroomTeacher || 'Chưa phân công',
+          _userCreated: true
+        }));
+        parsed._demoClassesCleanedV2 = true;
+        delete parsed._clearedAt;
         parsed._restoredAt = Date.now();
         parsed._lastModified = Date.now();
         parsed.updatedAt = new Date().toISOString();
+
         this.state = parsed;
+        this._migrateDemoTeachersAndStudents();
+        this.initUserGroupsAndPermissions();
+        this.cleanupDuplicateEntities();
         this._hasUnsyncedLocalChanges = true;
-        this._persistLocalState(this.state);
-        // Cưỡng bức đồng bộ ngay lập tức lên Central Server mà không bị debounce hoặc hủy
-        if (typeof fetch !== 'undefined') {
-          fetch('/api/db/save', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(this.state),
-            }).then(res => {
-              if (res && res.ok) this._hasUnsyncedLocalChanges = false;
-            }).catch(() => {});
-        }
+        this._persistLocalState(this.state, true);
         return true;
       }
     } catch (e) {
       console.error('Import failed', e);
     }
     return false;
+  }
+
+  importData(jsonData) {
+    if (!this._prepareImportedState(jsonData)) return false;
+    this._saveToIdb(this.state);
+    // Cưỡng bức đồng bộ ngay lập tức lên Central Server mà không bị debounce hoặc hủy
+    if (typeof fetch !== 'undefined') {
+      fetch('/api/db/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(this.state),
+      }).then(res => {
+        if (res && res.ok) this._hasUnsyncedLocalChanges = false;
+      }).catch(() => {});
+    }
+    return true;
+  }
+
+  async importDataAndSync(jsonData) {
+    if (!this._prepareImportedState(jsonData)) return false;
+    try { await this._saveToIdb(this.state); } catch (e) {}
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch('/api/db/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.state)
+        });
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && data.version) {
+            this._lastSyncedVersion = data.version;
+            this._lastSyncedTime = data.timestamp || Date.now();
+            this.state._version = data.version;
+            this.state._lastModified = Math.max(this.state._lastModified || 0, data.timestamp || Date.now());
+          }
+          this._hasUnsyncedLocalChanges = false;
+          this._persistLocalState(this.state, true);
+        }
+      } catch (e) {}
+    }
+    return true;
   }
 
   exportData() {
@@ -4967,12 +5042,39 @@ class LMSDatabase {
     return LMSClassHelper.getStudentsByClass(this, classId);
   }
 
-  updateClass(classObj) {
-    if (!this.state || !Array.isArray(this.state.classesList)) return null;
-    const idx = this.state.classesList.findIndex(c => c.id === classObj.id || c.name === classObj.name);
+  updateClass(classObjOrId, patchObj = null) {
+    if (!this.state) this.state = {};
+    if (!Array.isArray(this.state.classesList)) this.state.classesList = [];
+    const patch = (patchObj && typeof patchObj === 'object')
+      ? { ...patchObj }
+      : (classObjOrId && typeof classObjOrId === 'object' ? { ...classObjOrId } : null);
+    if (!patch) return null;
+    const targetId = (patchObj && typeof classObjOrId !== 'object')
+      ? String(classObjOrId)
+      : String(patch.id || patch.name || '');
+    const normTarget = targetId.replace(/^Lớp\s*/i, '').replace(/^cls_/i, '').trim().toUpperCase();
+    const idx = this.state.classesList.findIndex(c => {
+      if (!c) return false;
+      const cid = String(c.id || '').trim();
+      const cname = String(c.name || '').trim().toUpperCase();
+      return cid === targetId || String(c.name || '').trim() === targetId || (normTarget && cname === normTarget);
+    });
     if (idx !== -1) {
-      this.state.classesList[idx] = { ...this.state.classesList[idx], ...classObj };
-      if (this.save) this.save();
+      const updated = { ...this.state.classesList[idx], ...patch, _userCreated: true };
+      if (updated.grade && !String(updated.grade).startsWith('Khối')) {
+        const gm = String(updated.grade).match(/\d+/);
+        if (gm) updated.grade = 'Khối ' + gm[0];
+      }
+      this.state.classesList[idx] = updated;
+      if (Array.isArray(this.state.classes)) {
+        const cIdx = this.state.classes.findIndex(c => String(c.id || '').toUpperCase() === String(updated.name || '').toUpperCase() || String(c.name || '').toUpperCase() === String(updated.name || '').toUpperCase());
+        const shortGrade = parseInt(String(updated.grade).replace(/\D/g, ''), 10) || 6;
+        if (cIdx !== -1) {
+          this.state.classes[cIdx] = { ...this.state.classes[cIdx], id: updated.name, name: updated.name, grade: shortGrade, homeroomTeacher: updated.homeroomTeacher || 'Chưa phân công', _userCreated: true };
+        }
+      }
+      this.state._demoClassesCleanedV2 = true;
+      if (this.save) this.save(true);
       return this.state.classesList[idx];
     }
     return null;

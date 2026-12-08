@@ -31870,13 +31870,16 @@ dom.querySelectorAll('.btn-snap-restore').forEach(btn => {
 restoreFromJSONFile(file) {
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = (e) => {
+  reader.onload = async (e) => {
     try {
       let content = e.target.result;
       if (typeof content === 'string') {
         content = content.trim().replace(/^\uFEFF/, '');
       }
-      const success = (typeof db !== 'undefined' && db.importData) ? db.importData(content) : false;
+      if (typeof this.showToast === 'function') this.showToast('⏳ Đang nạp tệp dữ liệu và đồng bộ lên máy chủ...');
+      const success = (typeof db !== 'undefined' && typeof db.importDataAndSync === 'function')
+        ? await db.importDataAndSync(content)
+        : ((typeof db !== 'undefined' && db.importData) ? db.importData(content) : false);
       if (success) {
         alert('🎉 Đã nạp lại CSDL từ file sao lưu thành công!');
         if (typeof this.showToast === 'function') this.showToast('✅ Đã nạp lại CSDL từ file sao lưu thành công!');
@@ -31884,7 +31887,7 @@ restoreFromJSONFile(file) {
           const dom = document.getElementById('viewport') || document.getElementById('main-viewport') || document.body;
           this.render_backup(dom);
         }
-        setTimeout(() => window.location.reload(), 800);
+        setTimeout(() => window.location.reload(), 300);
       } else {
         alert('⚠️ Tệp sao lưu không hợp lệ hoặc không đúng cấu trúc CSDL!');
       }

@@ -47,7 +47,9 @@ function sanitizeAndDeduplicate(db) {
   const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/\s+/g, ' ').trim();
 
   // 1. Khử trùng lặp Lớp học (Classes)
-  const rawClasses = Array.isArray(db.classesList) ? db.classesList : (Array.isArray(db.classes) ? db.classes : []);
+  const rawClasses = (Array.isArray(db.classesList) && db.classesList.length > 0)
+    ? db.classesList
+    : (Array.isArray(db.classes) ? db.classes : []);
   if (rawClasses.length > 0) {
     const cMap = new Map();
     rawClasses.forEach(c => {
@@ -2544,6 +2546,10 @@ const server = http.createServer(async (req, res) => {
         inMemoryDB.examAttempts = [];
         inMemoryDB.examViolationLogs = [];
         inMemoryDB.attendance = [];
+        inMemoryDB.recycleBin = [];
+        inMemoryDB.users = [
+          { id: 'usr_admin', name: 'Quản trị viên hệ thống', username: 'admin', groupId: 'admin', status: 'active' }
+        ];
         inMemoryDB._clearedAt = Date.now();
         dbVersion++;
         lastModified = Date.now();
