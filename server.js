@@ -2510,6 +2510,53 @@ const server = http.createServer(async (req, res) => {
       const jsonStr = rawBody.toString('utf8');
       const incomingState = JSON.parse(jsonStr); // Validate JSON
 
+      const curCounts = {
+        teachers: Array.isArray(inMemoryDB?.teachers) ? inMemoryDB.teachers.length : 0,
+        students: Array.isArray(inMemoryDB?.students) ? inMemoryDB.students.length : 0,
+        classes: (Array.isArray(inMemoryDB?.classesList) && inMemoryDB.classesList.length > 0)
+          ? inMemoryDB.classesList.length
+          : (Array.isArray(inMemoryDB?.classes) ? inMemoryDB.classes.length : 0),
+        exams: Array.isArray(inMemoryDB?.exams) ? inMemoryDB.exams.length : 0
+      };
+      const incCounts = {
+        teachers: Array.isArray(incomingState?.teachers) ? incomingState.teachers.length : 0,
+        students: Array.isArray(incomingState?.students) ? incomingState.students.length : 0,
+        classes: (Array.isArray(incomingState?.classesList) && incomingState.classesList.length > 0)
+          ? incomingState.classesList.length
+          : (Array.isArray(incomingState?.classes) ? incomingState.classes.length : 0),
+        exams: Array.isArray(incomingState?.exams) ? incomingState.exams.length : 0
+      };
+      const hasNewerClear = !!(incomingState && incomingState._clearedAt && incomingState._clearedAt >= lastModified);
+      const isStaleVersion = (!incomingState || !incomingState._version || Number(incomingState._version) < dbVersion);
+      const hasExplicitOverride = !!(incomingState && (incomingState._importedAt || incomingState._restoredAt || incomingState._forceOverwrite || incomingState._allowEmptyServerSave));
+      const dropsCollectionToZero = (
+        (curCounts.students > 0 && incCounts.students === 0) ||
+        (curCounts.classes > 0 && incCounts.classes === 0) ||
+        (curCounts.teachers > 0 && incCounts.teachers === 0) ||
+        (curCounts.exams > 0 && incCounts.exams === 0)
+      );
+      const massDropWithoutFlag = (
+        !hasExplicitOverride && (
+          (curCounts.students >= 5 && incCounts.students === 0) ||
+          (curCounts.classes >= 2 && incCounts.classes === 0)
+        )
+      );
+
+      if (serverHasCoreData(inMemoryDB) && !hasNewerClear && (
+        (!serverHasCoreData(incomingState) && !(incomingState && incomingState._allowEmptyServerSave)) ||
+        (isStaleVersion && !hasExplicitOverride && dropsCollectionToZero) ||
+        massDropWithoutFlag
+      )) {
+        console.warn(`🛡️ Blocked stale/empty /api/db/save (incVer=${incomingState && incomingState._version}, srvVer=${dbVersion}, incStudents=${incCounts.students}, srvStudents=${curCounts.students})`);
+        res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ success: false, conflict: true, reason: 'STALE_OR_EMPTY_OVERWRITE_BLOCKED', version: dbVersion, timestamp: lastModified }));
+        return;
+      }
+
+      if (incomingState && typeof incomingState === 'object') {
+        delete incomingState._forceOverwrite;
+        delete incomingState._allowEmptyServerSave;
+      }
       inMemoryDB = sanitizeAndDeduplicate(incomingState);
       if (serverHasCoreData(inMemoryDB) && inMemoryDB._clearedAt && (!inMemoryDB._lastModified || inMemoryDB._lastModified >= inMemoryDB._clearedAt)) {
         delete inMemoryDB._clearedAt;
@@ -2706,3 +2753,14 @@ server.listen(PORT, '0.0.0.0', () => {
   }
   console.log(`====================================================`);
 });
+
+function flushDBSyncOnExit(signal) {
+  try {
+    if (inMemoryDB && DB_FILE) {
+      fs.writeFileSync(DB_FILE, JSON.stringify(inMemoryDB), 'utf8');
+    }
+  } catch (e) {}
+  process.exit(0);
+}
+process.on('SIGTERM', () => flushDBSyncOnExit('SIGTERM'));
+process.on('SIGINT', () => flushDBSyncOnExit('SIGINT'));

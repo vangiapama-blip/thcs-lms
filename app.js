@@ -11738,6 +11738,7 @@ Lời giải: Nước là thành phần chủ yếu cấu tạo nên tế bào, 
           if (db.state) {
             db.state._importedAt = Date.now();
             db.state._lastModified = Date.now();
+            db.state._forceOverwrite = true;
             db.state._version = (db.state._version || 0) + 1;
           }
 
@@ -12874,7 +12875,7 @@ render_students(dom) {
               generatedIdsInBatch.add(maHS.toLowerCase());
             }
 
-            // Tự động khai báo lớp học vào CSDL nếu chưa có
+            // Tự động khai báo lớp học vào CSDL nếu chưa có (skipSave=true để gom 1 lần lưu cuối batch)
             const existingClasses = (db && db.getClassesList) ? db.getClassesList() : (db.state?.classesList || []);
             const normCls = (v) => String(v || '').replace(/^Lớp\s*/i, '').replace(/\s+/g, '').trim().toUpperCase();
             const classExists = existingClasses.some(c => normCls(c.name || c.id) === classId || normCls(c.id) === classId);
@@ -12885,7 +12886,7 @@ render_students(dom) {
                 grade: classId.charAt(0) || '6',
                 homeroomTeacher: 'Chưa phân công',
                 studentCount: 1
-              });
+              }, true);
             }
 
             // Xử lý nạp học sinh theo chế độ
@@ -12894,15 +12895,17 @@ render_students(dom) {
                 alreadyExistsCount++;
               } else {
                 // import_update hoặc import_overwrite
-                db.updateStudent(existingStu.id, {
-                  name,
-                  classId,
-                  gender: gender || existingStu.gender || 'Nam',
-                  dob: dob || existingStu.dob || '',
-                  parentName: parentName || existingStu.parentName || '',
-                  parentPhone: parentPhone || existingStu.parentPhone || '',
-                  password: password || existingStu.password || 'hs123456'
-                });
+                if (typeof db.updateStudent === 'function') {
+                  db.updateStudent(existingStu.id, {
+                    name,
+                    classId,
+                    gender: gender || existingStu.gender || 'Nam',
+                    dob: dob || existingStu.dob || '',
+                    parentName: parentName || existingStu.parentName || '',
+                    parentPhone: parentPhone || existingStu.parentPhone || '',
+                    password: password || existingStu.password || 'hs123456'
+                  }, true);
+                }
                 updatedCount++;
               }
             } else {
@@ -12922,13 +12925,17 @@ render_students(dom) {
           });
 
           if (db._migrateStudentCredentials) db._migrateStudentCredentials();
-          if (db.autoGenerateParentAccounts) db.autoGenerateParentAccounts();
+          if (db.autoGenerateParentAccounts) db.autoGenerateParentAccounts(true);
           if (db.state) {
             db.state._importedAt = Date.now();
             db.state._lastModified = Date.now();
+            db.state._forceOverwrite = true;
             db.state._version = (db.state._version || 0) + 1;
           }
-          await db.save(true);
+          const serverSynced = await db.save(true);
+          if (serverSynced === false) {
+            this.showToast('⚠️ Đã lưu học sinh trên máy này nhưng kết nối máy chủ trung tâm bị gián đoạn — hệ thống sẽ tự đồng bộ lại!', 'warning');
+          }
 
           modal.remove();
           const totalProcessed = addedCount + updatedCount + alreadyExistsCount;
@@ -26172,7 +26179,8 @@ render_ai_geometry(dom) {
       } else if (user.sourceType === 'parent' || user.refId) {
         db.state.parents = (db.state.parents || []).filter(p => p.id !== user.refId && p.id !== userId);
       }
-      db.save();
+      if (typeof db._saveAfterExplicitDelete === 'function') db._saveAfterExplicitDelete(true);
+      else db.save(true);
       this.showToast('🗑️ Đã xóa người dùng [' + user.name + '] thành công!');
       this.render_user_management(parentDom || (document.getElementById('viewport') || document.getElementById('main-viewport')));
     }
@@ -26218,7 +26226,8 @@ render_ai_geometry(dom) {
       });
 
       db.state.users = db.state.users.filter(u => !idsToDelete.includes(u.id));
-      db.save();
+      if (typeof db._saveAfterExplicitDelete === 'function') db._saveAfterExplicitDelete(true);
+      else db.save(true);
       this.showToast('🗑️ Đã xóa ' + checkboxes.length + ' người dùng được chọn!');
       this.render_user_management(parentDom || (document.getElementById('viewport') || document.getElementById('main-viewport')));
     }
@@ -26550,7 +26559,8 @@ render_ai_geometry(dom) {
         db.deleteClass(classId);
       } else {
         db.state.classesList = (db.state.classesList || []).filter(c => c.id !== classId);
-        db.save();
+        if (db._saveAfterExplicitDelete) db._saveAfterExplicitDelete(true);
+        else db.save(true);
       }
       this.showToast('🗑️ Đã xóa lớp học thành công!');
       const viewport = document.getElementById('viewport') || document.getElementById('main-viewport');
@@ -26869,7 +26879,7 @@ render_ai_geometry(dom) {
               };
               if (db.state) db.state._demoClassesCleanedV2 = true;
               if (db.addClass) {
-                db.addClass(newClass);
+                db.addClass(newClass, true);
               } else {
                 currentClasses.push(newClass);
               }
@@ -26877,6 +26887,11 @@ render_ai_geometry(dom) {
             }
           });
 
+          if (db.state) {
+            db.state._importedAt = Date.now();
+            db.state._lastModified = Date.now();
+            db.state._forceOverwrite = true;
+          }
           if (typeof db.save === 'function') await db.save(true);
           modal.remove();
           const msg = [addedCount > 0 ? `Thêm mới: ${addedCount}` : '', updatedCount > 0 ? `Cập nhật: ${updatedCount}` : ''].filter(Boolean).join(' | ');
@@ -26921,7 +26936,8 @@ render_ai_geometry(dom) {
         db.deleteClassesBatch(idsToDelete);
       } else {
         db.state.classesList = db.state.classesList.filter(c => !idsToDelete.includes(c.id));
-        db.save();
+        if (db._saveAfterExplicitDelete) db._saveAfterExplicitDelete(true);
+        else db.save(true);
       }
       this.showToast('🗑️ Đã xóa các lớp học được chọn!');
       const viewport = document.getElementById('viewport') || document.getElementById('main-viewport');

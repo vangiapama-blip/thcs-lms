@@ -2153,8 +2153,8 @@ class LMSDatabase {
       if (this.state.users) {
         this.state.users = this.state.users.filter(u => String(u.id) !== tId && String(u.id) !== `t_${tId}` && String(u.refId) !== tId);
       }
-      this.save();
       this.syncAllUsersFromEntities();
+      this._saveAfterExplicitDelete(true);
     }
   }
 
@@ -2165,8 +2165,8 @@ class LMSDatabase {
       if (this.state.users) {
         this.state.users = this.state.users.filter(u => !idSet.has(String(u.id)) && !idSet.has(String(u.refId)));
       }
-      this.save();
       this.syncAllUsersFromEntities();
+      this._saveAfterExplicitDelete(true);
     }
   }
 
@@ -2409,6 +2409,7 @@ class LMSDatabase {
   constructor() {
     this.state = null;
     this._hasUnsyncedLocalChanges = false;
+    this._allowEmptyServerSave = false;
     this._syncTimer = null;
     this._isSaving = false;
     this.init();
@@ -2533,9 +2534,6 @@ class LMSDatabase {
             remoteState.selectedSchoolYear = '2025-2026';
           }
 
-          this._lastSyncedVersion = remoteState._version || Date.now();
-          this._lastSyncedTime = remoteState._lastModified || Date.now();
-
           const localCount = this._countCoreData(this.state);
           const remoteCount = this._countCoreData(remoteState);
           const localEditedAt = this._getLastEditTime(this.state);
@@ -2613,6 +2611,8 @@ class LMSDatabase {
             this._hasUnsyncedLocalChanges = false;
           }
 
+          this._lastSyncedVersion = remoteState._version || Date.now();
+          this._lastSyncedTime = remoteState._lastModified || Date.now();
           this.state = remoteState;
           this._hasUnsyncedLocalChanges = false;
           this._migrateDemoTeachersAndStudents();
@@ -2943,7 +2943,7 @@ class LMSDatabase {
         this.state = JSON.parse(data);
         // Guarantee all state keys exist
         if (!this.state || typeof this.state !== 'object') {
-          this.resetToDefault();
+          this.resetToDefault(false);
         } else {
           Object.keys(INITIAL_STATE).forEach(key => {
             if (this.state[key] === undefined || this.state[key] === null) {
@@ -2953,7 +2953,7 @@ class LMSDatabase {
         }
       } catch (e) {
         console.error('Failed to parse database state, resetting to default.', e);
-        this.resetToDefault();
+        this.resetToDefault(false);
       }
     } else {
       const backup = this._readSafeBackup();
@@ -2961,7 +2961,7 @@ class LMSDatabase {
         this.state = backup;
         try { localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch (e) {}
       } else {
-        this.resetToDefault();
+        this.resetToDefault(false);
       }
     }
 
@@ -3513,6 +3513,14 @@ class LMSDatabase {
     return this.state.academicYears;
   }
 
+  _saveAfterExplicitDelete(immediate = false) {
+    this._allowEmptyServerSave = true;
+    if (this.state && typeof this.state === 'object') {
+      this.state._forceOverwrite = true;
+    }
+    return this.save(immediate);
+  }
+
   save(immediate = false) {
     this._hasUnsyncedLocalChanges = true;
     if (this.state && typeof this.state === 'object') {
@@ -3523,18 +3531,31 @@ class LMSDatabase {
     }
     this._persistLocalState(this.state);
 
+    // Không bao giờ tự đẩy bản ghi 0 dữ liệu lên ghi đè máy chủ nếu không có lệnh xóa hợp lệ
+    const coreCount = this._countCoreData(this.state);
+    if (coreCount === 0 && (!this.state || !this.state._clearedAt) && !this._allowEmptyServerSave) {
+      this._hasUnsyncedLocalChanges = false;
+      return Promise.resolve(false);
+    }
+
     // Asynchronously debounced sync to Central Server (Real-time 150ms)
     const doServerSave = async () => {
       this._syncTimer = null;
-      if (typeof fetch === 'undefined' || !this.state) return;
+      if (typeof fetch === 'undefined' || !this.state) return false;
+      if (this._countCoreData(this.state) === 0 && !this.state._clearedAt && !this._allowEmptyServerSave) {
+        this._hasUnsyncedLocalChanges = false;
+        return false;
+      }
       if (this._isSaving) {
         this._saveQueued = true;
-        if (this._activeSavePromise) {
-          try { await this._activeSavePromise; } catch (e) {}
+        const activeP = this._activeSavePromise;
+        if (activeP) {
+          try { return !!(await activeP); } catch (e) { return false; }
         }
-        return;
+        return false;
       }
       this._isSaving = true;
+      let lastSaveOk = false;
       const runSave = (async () => {
         try {
           do {
@@ -3546,6 +3567,12 @@ class LMSDatabase {
               body: JSON.stringify(this.state)
             });
             if (res.ok) {
+              lastSaveOk = true;
+              this._allowEmptyServerSave = false;
+              if (this.state) {
+                delete this.state._forceOverwrite;
+                delete this.state._allowEmptyServerSave;
+              }
               const data = await res.json();
               if (!this._saveQueued && (!this.state || (this.state._lastModified || 0) <= saveStartedModified)) {
                 this._hasUnsyncedLocalChanges = false;
@@ -3558,11 +3585,21 @@ class LMSDatabase {
                   this.state._lastModified = Math.max(this.state._lastModified || 0, data.timestamp || Date.now());
                 }
               }
+            } else if (res.status === 409) {
+              lastSaveOk = false;
+              this._allowEmptyServerSave = false;
+              console.warn('Server rejected stale/empty save (409 conflict) — preserving server truth & syncing.');
+              if (this._countCoreData(this.state) === 0) {
+                this._hasUnsyncedLocalChanges = false;
+                this._saveQueued = false;
+              }
             } else {
+              lastSaveOk = false;
               console.warn('Server save HTTP error:', res.status);
             }
           } while (this._saveQueued);
         } catch(e) {
+          lastSaveOk = false;
           console.warn('Server save warning:', e);
         } finally {
           this._isSaving = false;
@@ -3570,13 +3607,16 @@ class LMSDatabase {
         }
 
         // Broadcast tức thì tới các tab khác của cùng trình duyệt
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            const bc = new BroadcastChannel('thcs_lms_channel');
-            bc.postMessage({ type: 'DATA_CHANGED', timestamp: Date.now() });
-            bc.close();
-          }
-        } catch(e) {}
+        if (lastSaveOk) {
+          try {
+            if (typeof BroadcastChannel !== 'undefined') {
+              const bc = new BroadcastChannel('thcs_lms_channel');
+              bc.postMessage({ type: 'DATA_CHANGED', timestamp: Date.now() });
+              bc.close();
+            }
+          } catch(e) {}
+        }
+        return lastSaveOk;
       })();
       this._activeSavePromise = runSave;
       return runSave;
@@ -3653,9 +3693,13 @@ class LMSDatabase {
     } catch(e) {}
   }
 
-  resetToDefault() {
+  resetToDefault(syncToServer = true) {
     this.state = JSON.parse(JSON.stringify(INITIAL_STATE));
-    this.save();
+    if (syncToServer) {
+      this.save();
+    } else {
+      this._persistLocalState(this.state, true);
+    }
   }
 
   _prepareImportedState(jsonData) {
@@ -3774,9 +3818,10 @@ class LMSDatabase {
 
   getUploadedFiles() {
     if (!this.state) this.state = {};
-    if (!this.state.uploadedFiles || !Array.isArray(this.state.uploadedFiles) || this.state.uploadedFiles.length === 0) {
-      this.state.uploadedFiles = JSON.parse(JSON.stringify(DEFAULT_FILES));
-      this.save();
+    if (!this.state.uploadedFiles || !Array.isArray(this.state.uploadedFiles)) {
+      this.state.uploadedFiles = (typeof DEFAULT_FILES !== 'undefined' && Array.isArray(DEFAULT_FILES))
+        ? JSON.parse(JSON.stringify(DEFAULT_FILES))
+        : [];
     }
     // Auto-normalize file extension and format for PDF
     if (Array.isArray(this.state.uploadedFiles)) {
@@ -3825,14 +3870,11 @@ class LMSDatabase {
 
   getSchoolInfo() {
     if (this.state && this.state.schoolInfo) {
-      if (!this.state.schoolInfo.address || 
-          this.state.schoolInfo.address.toUpperCase().includes('DLIÊ YA') || 
-          this.state.schoolInfo.address.includes('Dliêya')) {
+      if (!this.state.schoolInfo.address || this.state.schoolInfo.address.includes('Dliêya')) {
         this.state.schoolInfo.address = 'Dliê Ya, Đắk Lắk';
-        this.save();
       }
     }
-    return this.state.schoolInfo || {};
+    return (this.state && this.state.schoolInfo) ? this.state.schoolInfo : {};
   }
   updateSchoolInfo(info) {
     this.state.schoolInfo = { ...this.state.schoolInfo, ...info };
@@ -3869,7 +3911,7 @@ class LMSDatabase {
     return this.state.classes || [];
   }
 
-  addClass(cls) {
+  addClass(cls, skipSave = false) {
     if (!this.state.classesList) this.state.classesList = [];
     if (!this.state.classes) this.state.classes = [];
 
@@ -3894,7 +3936,7 @@ class LMSDatabase {
     } else {
       this.state.classes.push({ id: name, name, grade: parseInt(grade) || 6, room: cls.room || 'Phòng học', homeroomTeacherId: null, _userCreated: true });
     }
-    this.save(true);
+    if (!skipSave) this.save(true);
     return newCls;
   }
 
@@ -3907,7 +3949,7 @@ class LMSDatabase {
         this.state.classes = this.state.classes.filter(c => c.id !== classId && c.name !== classId && c.id !== targetName && c.name !== targetName);
       }
     }
-    this.save(true);
+    this._saveAfterExplicitDelete(true);
   }
 
   deleteClassesBatch(classIds) {
@@ -3925,7 +3967,7 @@ class LMSDatabase {
         this.state.classes = this.state.classes.filter(c => !set.has(String(c.id)) && !set.has(String(c.name)) && !namesToDelete.has(String(c.id)) && !namesToDelete.has(String(c.name)));
       }
     }
-    this.save(true);
+    this._saveAfterExplicitDelete(true);
   }
 
   getSubjects() {
@@ -4022,12 +4064,12 @@ class LMSDatabase {
       this.state.students.push(student);
     }
   }
-  updateStudent(id, updatedData) {
+  updateStudent(id, updatedData, skipSave = false) {
     const idx = this.state.students.findIndex(s => s.id === id);
     if (idx !== -1) {
       this.state.students[idx] = { ...this.state.students[idx], ...updatedData };
-      this.save();
       this.syncAllUsersFromEntities();
+      if (!skipSave) this.save();
     }
   }
 
@@ -4042,8 +4084,8 @@ class LMSDatabase {
     if (this.state.users) {
       this.state.users = this.state.users.filter(u => String(u.id) !== sId && String(u.id) !== `s_${sId}` && String(u.refId) !== sId);
     }
-    this.save();
     this.syncAllUsersFromEntities();
+    this._saveAfterExplicitDelete(true);
   }
 
   deleteStudentsBatch(ids) {
@@ -4057,8 +4099,8 @@ class LMSDatabase {
     if (this.state.users) {
       this.state.users = this.state.users.filter(u => !idSet.has(String(u.id)) && !idSet.has(String(u.refId)));
     }
-    this.save();
     this.syncAllUsersFromEntities();
+    this._saveAfterExplicitDelete(true);
   }
 
   getParents() { return this.state.parents || []; }
@@ -4385,7 +4427,7 @@ class LMSDatabase {
     if (this.state.examAttempts) {
       this.state.examAttempts = this.state.examAttempts.filter(a => String(a.examId || '') !== sId && String(a.assignmentId || '') !== sId);
     }
-    this.save(true);
+    this._saveAfterExplicitDelete(true);
   }
 
   deleteExam(id) {
@@ -4400,7 +4442,7 @@ class LMSDatabase {
     if (this.state.examAttempts) {
       this.state.examAttempts = this.state.examAttempts.filter(a => String(a.examId || '') !== sId && String(a.assignmentId || '') !== sId);
     }
-    this.save(true);
+    this._saveAfterExplicitDelete(true);
   }
 
   deleteExamAttempt(examId, studentId) {
@@ -4899,35 +4941,7 @@ class LMSDatabase {
   getMessages() {
     if (!this.state) this.state = {};
     if (!Array.isArray(this.state.messages)) {
-      this.state.messages = [
-        {
-          id: 'msg_sample_1',
-          senderRole: 'teacher',
-          senderName: 'GVCN Lớp 6A',
-          teacherId: 'gv_toan',
-          classId: '6A',
-          studentId: 'all',
-          title: 'Thông báo: Lịch kiểm tra Giữa học kỳ 2 năm học 2025-2026',
-          content: 'Kính gửi Quý phụ huynh lớp 6A, nhà trường tổ chức kiểm tra Giữa kỳ 2 từ ngày 25/03. Kính mong Quý phụ huynh đôn đốc các em ôn tập đầy đủ.',
-          type: 'announcement',
-          createdAt: Date.now() - 86400000 * 2,
-          read: true
-        },
-        {
-          id: 'msg_sample_2',
-          senderRole: 'teacher',
-          senderName: 'Thầy Chu Văn Giáp (GV Toán)',
-          teacherId: 'gv_toan',
-          classId: '6A',
-          studentId: 'hs_01',
-          title: 'Khen ngợi: Em có tiến bộ vượt bậc môn Toán',
-          content: 'Chào phụ huynh, tuần này em học sinh đã đạt điểm 10 kiểm tra thường xuyên và rất tích cực phát biểu xây dựng bài!',
-          type: 'praise',
-          createdAt: Date.now() - 86400000,
-          read: false
-        }
-      ];
-      if (this.save) this.save();
+      this.state.messages = [];
     }
     return this.state.messages;
   }
@@ -4971,7 +4985,7 @@ class LMSDatabase {
   // =========================================================================
   // 🌟 QUẢN LÝ TÀI KHOẢN PHỤ HUYNH TỰ ĐỘNG
   // =========================================================================
-  autoGenerateParentAccounts() {
+  autoGenerateParentAccounts(skipSave = false) {
     if (!this.state) this.state = {};
     if (!Array.isArray(this.state.parents)) this.state.parents = [];
     const students = this.getStudents ? this.getStudents() : (this.state.students || []);
@@ -4996,7 +5010,7 @@ class LMSDatabase {
       }
     });
 
-    if (countAdded > 0 && this.save) this.save();
+    if (!skipSave && countAdded > 0 && this.save) this.save();
     return countAdded;
   }
 
