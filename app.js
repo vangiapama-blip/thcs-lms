@@ -22489,92 +22489,10 @@ render_ai_geometry(dom) {
    * teachers, gradebook, exams, assignments) mà không tạo bất kỳ lớp demo/giả định nào.
    */
   _getSelectableClasses(gradeFilter = null) {
-    const classMap = new Map();
-    const cleanName = (raw) => {
-      if (!raw) return '';
-      let s = (typeof raw === 'string' ? raw : (raw.name || raw.id || '')).toString().trim();
-      s = s.replace(/^Lớp\s+/i, '').trim();
-      if (!s || /^(all|none|null|undefined|-+|chưa\s*phân\s*công)$/i.test(s)) return '';
-      return s;
-    };
-    const inferGrade = (raw, cName) => {
-      const gRaw = (raw && typeof raw === 'object' && raw.grade !== undefined && raw.grade !== null) ? String(raw.grade) : '';
-      const mRaw = gRaw.match(/[6-9]/);
-      if (mRaw) return mRaw[0];
-      const mName = String(cName || '').match(/[6-9]/);
-      return mName ? mName[0] : '';
-    };
-    const pushClass = (raw, explicitGrade = '') => {
-      const cName = cleanName(raw);
-      if (!cName) return;
-      const g = explicitGrade || inferGrade(raw, cName);
-      const existing = classMap.get(cName);
-      if (!existing) {
-        classMap.set(cName, {
-          id: cName,
-          name: cName,
-          grade: g,
-          homeroomTeacher: (raw && typeof raw === 'object' && raw.homeroomTeacher) ? raw.homeroomTeacher : 'Chưa phân công'
-        });
-      } else if (!existing.grade && g) {
-        existing.grade = g;
-      }
-    };
-
-    if (typeof db !== 'undefined' && db) {
-      try { if (db.getClassesList) db.getClassesList().forEach(c => pushClass(c)); } catch(e) {}
-      try { if (db.getClasses) db.getClasses().forEach(c => pushClass(c)); } catch(e) {}
-      try { if (db.getStudents) db.getStudents().forEach(s => s && pushClass(s.classId || s.className)); } catch(e) {}
-      try {
-        if (db.getTeachers) {
-          db.getTeachers().forEach(t => {
-            if (!t) return;
-            if (t.isHomeroom) pushClass(t.isHomeroom);
-            if (Array.isArray(t.classes)) t.classes.forEach(c => pushClass(c));
-          });
-        }
-      } catch(e) {}
-      try { if (db.getGradebook) db.getGradebook().forEach(g => g && pushClass(g.classId)); } catch(e) {}
-      try {
-        if (db.getExams) {
-          db.getExams().forEach(ex => {
-            if (!ex) return;
-            if (ex.classId) pushClass(ex.classId, ex.grade ? String(ex.grade) : '');
-            if (Array.isArray(ex.classIds)) ex.classIds.forEach(c => pushClass(c, ex.grade ? String(ex.grade) : ''));
-            if (Array.isArray(ex.targetClasses)) ex.targetClasses.forEach(c => pushClass(c, ex.grade ? String(ex.grade) : ''));
-          });
-        }
-      } catch(e) {}
-      try {
-        if (db.getAssignments) {
-          db.getAssignments().forEach(a => {
-            if (!a) return;
-            if (a.classId) pushClass(a.classId, a.grade ? String(a.grade) : '');
-            if (Array.isArray(a.classIds)) a.classIds.forEach(c => pushClass(c, a.grade ? String(a.grade) : ''));
-            if (Array.isArray(a.targetClasses)) a.targetClasses.forEach(c => pushClass(c, a.grade ? String(a.grade) : ''));
-          });
-        }
-      } catch(e) {}
+    if (typeof LMSClassHelper !== 'undefined' && LMSClassHelper.collectClasses) {
+      return LMSClassHelper.collectClasses(typeof db !== 'undefined' ? db : null, gradeFilter, true);
     }
-
-    const sortClasses = (arr) => arr.sort((a, b) => {
-      const ga = parseInt(a.grade, 10) || 99;
-      const gb = parseInt(b.grade, 10) || 99;
-      if (ga !== gb) return ga - gb;
-      return a.name.localeCompare(b.name, 'vi', { numeric: true });
-    });
-
-    const gFilter = (gradeFilter !== null && gradeFilter !== undefined && String(gradeFilter).trim() && String(gradeFilter) !== 'all')
-      ? (String(gradeFilter).match(/[6-9]/) ? String(gradeFilter).match(/[6-9]/)[0] : String(gradeFilter).trim())
-      : '';
-
-    const realClasses = sortClasses(Array.from(classMap.values()));
-
-    if (gFilter) {
-      return realClasses.filter(c => c.grade === gFilter || c.name.startsWith(gFilter));
-    }
-
-    return realClasses;
+    return [];
   }
 
   // === MODAL 1: RÚT NGẪU NHIÊN TỪ NGÂN HÀNG ĐỀ ===
@@ -32055,7 +31973,7 @@ window.openStudentInteractiveQuestionChallenge = function(opts) {
 
   const studentName = student.name || student.fullName || 'Học sinh';
   const studentId = student.id || student.code || 'HS_01';
-  const studentClass = student.classId || '6A';
+  const studentClass = (typeof LMSClassHelper !== 'undefined' ? LMSClassHelper.cleanClassName(student.classId || student.className) : (student.classId || '')) || 'Chung';
   const subName = (subjectId === 'toan' ? 'Toán học' : (subjectId === 'van' ? 'Ngữ văn' : (subjectId === 'anh' ? 'Tiếng Anh' : (subjectId === 'khtn' ? 'Khoa học Tự nhiên' : 'Môn học'))));
 
   // Session State
@@ -32532,15 +32450,14 @@ window.openStudentInteractiveQuestionChallenge = function(opts) {
   }
 };
 
-LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toan', passedQuestions = null) {
+LMSApp.prototype.showLuckyWheelModal = function(classId = '', subjectId = 'toan', passedQuestions = null) {
   if (passedQuestions && Array.isArray(passedQuestions) && passedQuestions.length > 0) {
     window._activeGameQuestions = passedQuestions;
     if (typeof window.AITeachingTools !== 'undefined') window.AITeachingTools._luckyWheelQuestions = passedQuestions;
   }
   if (typeof document === 'undefined') return;
 
-  let cId = this._aiPickerSelectedClass || classId || '6A';
-  let subId = this._aiPickerSelectedSubject || subjectId || 'toan';
+  let subId = subjectId || this._aiPickerSelectedSubject || 'toan';
   let targetTxCol = 'TX1';
 
   // Remove existing wheel modal if open
@@ -32551,23 +32468,31 @@ LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toa
   modal.id = 'lucky-wheel-modal';
   modal.style.cssText = 'position:fixed; inset:0; width:100vw; height:100vh; background:rgba(15,23,42,0.88); backdrop-filter:blur(12px); display:flex; align-items:center; justify-content:center; z-index:99999; padding:0.5rem; overflow-y:auto; box-sizing:border-box; animation:fadeIn 0.25s ease-out;';
 
-  // Get all classes from DB (No demo classes!)
-  const allClasses = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
+  const helper = typeof LMSClassHelper !== 'undefined' ? LMSClassHelper : null;
+  const allClasses = helper
+    ? helper.collectClasses(typeof db !== 'undefined' ? db : null, null, true)
+    : ((typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : []);
 
   const allSubjects = (typeof db !== 'undefined' && db.getSubjects) ? db.getSubjects() : [
     { id: 'toan', name: 'Môn Toán' }, { id: 'van', name: 'Môn Ngữ Văn' }, { id: 'anh', name: 'Môn Tiếng Anh' },
     { id: 'khtn', name: 'Môn KHTN' }, { id: 'lsdl', name: 'Môn Lịch sử & Địa lí' }, { id: 'gdcd', name: 'Môn GDCD' }
   ];
 
-  if (!cId && allClasses.length > 0) {
-    cId = allClasses[0].id;
-  }
+  const prefGrade = (typeof window.AITeachingTools !== 'undefined' && window.AITeachingTools.icebreaker && window.AITeachingTools.icebreaker.grade)
+    ? window.AITeachingTools.icebreaker.grade
+    : '';
+  const sel = helper
+    ? helper.resolveSelection(allClasses, classId || this._aiPickerSelectedClass || '', prefGrade)
+    : { classId: classId || (allClasses[0] ? allClasses[0].id : ''), grade: prefGrade || '6' };
+  let cId = sel.classId;
+  let activeGrade = sel.grade || '6';
+  if (cId) this._aiPickerSelectedClass = cId;
 
-  // Helper to load students of selected class (Strictly real students, NO demo/mock!)
-  let students = ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId && String(s.classId) === String(cId));
-
-  // Active Grade
-  let activeGrade = cId.charAt(0) || '6';
+  // Load strictly real students of selected class
+  let students = cId
+    ? (helper ? helper.getStudentsByClass(typeof db !== 'undefined' ? db : null, cId, activeGrade, allClasses) : ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId && String(s.classId) === String(cId)))
+    : [];
+  const filteredWheelClasses = allClasses.filter(c => helper ? helper.matchesGrade(c, activeGrade) : String(c.grade || c.id.charAt(0)) === activeGrade);
 
   modal.innerHTML = `
     <div id="wheel-main-card" style="background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%); border:2px solid #6366f1; border-radius:24px; width:100%; max-width:960px; padding:1rem 1.4rem; box-shadow:0 25px 60px rgba(99,102,241,0.4); font-family:var(--font-body); color:#fff; position:relative; overflow:hidden; transition:transform 0.15s ease-out; transform-origin:center center; box-sizing:border-box; margin:auto;">
@@ -32581,9 +32506,9 @@ LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toa
           <span style="font-size:1.6rem; animation:spin 3s infinite linear;">🎡</span>
           <div>
             <h3 id="wheel-header-title" style="margin:0; font-size:1.35rem; font-weight:900; color:#facc15; font-family:var(--font-title); text-shadow:0 0 12px rgba(250,204,21,0.5);">
-              VÒNG QUAY NÓN KỲ DIỆU – LỚP ${cId}
+              ${cId ? ('VÒNG QUAY NÓN KỲ DIỆU – LỚP ' + cId) : 'VÒNG QUAY NÓN KỲ DIỆU'}
             </h3>
-            <span id="wheel-header-sub" style="font-size:0.8rem; color:#cbd5e1; font-weight:600;">🎯 Có ${students.length} học sinh trong danh sách quay thưởng</span>
+            <span id="wheel-header-sub" style="font-size:0.8rem; color:#cbd5e1; font-weight:600;">${students.length > 0 ? ('🎯 Có ' + students.length + ' học sinh trong danh sách quay thưởng') : '⚠️ Chưa có danh sách học sinh thực tế trong lớp này'}</span>
           </div>
         </div>
         <button id="close-wheel-modal" style="background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.2); color:#fff; font-size:1.5rem; width:36px; height:36px; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center;">&times;</button>
@@ -32609,9 +32534,11 @@ LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toa
           <div style="display:flex; align-items:center; gap:0.35rem;">
             <label style="font-weight:700; font-size:0.8rem; color:#fde047;">🏫 Lớp:</label>
             <select id="sel-wheel-class-modal" style="padding:0.4rem 0.75rem; border-radius:10px; border:1.5px solid #fde047; background:#1e293b; color:#fff; font-weight:800; font-size:0.85rem; outline:none; cursor:pointer;">
-              ${allClasses.filter(c => String(c.grade || c.id.charAt(0)) === activeGrade).map(c => `
-                <option value="${c.id}" ${c.id === cId ? 'selected' : ''}>Lớp ${c.name || c.id}</option>
-              `).join('')}
+              ${filteredWheelClasses.length > 0
+                ? filteredWheelClasses.map(c => `
+                    <option value="${c.id}" ${c.id === cId ? 'selected' : ''}>${helper ? helper.formatClassDisplay(c.name || c.id) : ('Lớp ' + (c.name || c.id))}</option>
+                  `).join('')
+                : `<option value="">-- Khối ${activeGrade} chưa có lớp --</option>`}
             </select>
           </div>
 
@@ -32974,9 +32901,11 @@ LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toa
 
   // Dynamic Reload Wheel when Class or Grade changes
   const reloadClassStudents = (newClassId) => {
-    cId = newClassId;
-    this._aiPickerSelectedClass = cId;
-    students = ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId && String(s.classId) === String(cId));
+    cId = newClassId || '';
+    if (cId) this._aiPickerSelectedClass = cId;
+    students = cId
+      ? (helper ? helper.getStudentsByClass(typeof db !== 'undefined' ? db : null, cId, activeGrade, allClasses) : ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId && String(s.classId) === String(cId)))
+      : [];
 
     // Update Header
     modal.querySelector('#wheel-header-title').innerText = cId ? `VÒNG QUAY NÓN KỲ DIỆU – LỚP ${cId}` : 'VÒNG QUAY NÓN KỲ DIỆU';
@@ -32985,7 +32914,9 @@ LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toa
     // Redraw Canvas Slices immediately with new Class Students!
     currentWinner = null;
     modal.querySelector('#wheel-winner-name').innerText = students.length > 0 ? 'Sẵn sàng quay!' : 'Chưa có học sinh';
-    modal.querySelector('#wheel-winner-code').innerText = students.length > 0 ? `Vòng quay đã nạp danh sách Lớp ${cId}` : 'Vui lòng khai báo danh sách học sinh vào lớp này';
+    modal.querySelector('#wheel-winner-code').innerText = cId
+      ? (students.length > 0 ? `Vòng quay đã nạp danh sách Lớp ${cId}` : 'Vui lòng khai báo danh sách học sinh vào lớp này')
+      : 'Chưa có lớp học nào trong khối này';
     drawWheel(0);
   };
 
@@ -33002,9 +32933,9 @@ LMSApp.prototype.showLuckyWheelModal = function(classId = '6A', subjectId = 'toa
 
       // Update Class dropdown list for new grade
       const selClass = modal.querySelector('#sel-wheel-class-modal');
-      const filteredClasses = allClasses.filter(c => String(c.grade || (c.id ? c.id.charAt(0) : '')) === activeGrade);
+      const filteredClasses = allClasses.filter(c => helper ? helper.matchesGrade(c, activeGrade) : String(c.grade || (c.id ? c.id.charAt(0) : '')) === activeGrade);
       if (filteredClasses.length > 0) {
-        selClass.innerHTML = filteredClasses.map(c => `<option value="${c.id}">Lớp ${c.name || c.id}</option>`).join('');
+        selClass.innerHTML = filteredClasses.map(c => `<option value="${c.id}">${helper ? helper.formatClassDisplay(c.name || c.id) : ('Lớp ' + (c.name || c.id))}</option>`).join('');
         reloadClassStudents(filteredClasses[0].id);
       } else {
         selClass.innerHTML = `<option value="">-- Khối ${activeGrade} chưa có lớp --</option>`;
@@ -33603,8 +33534,13 @@ LMSApp.prototype.selectAiStudent = function(studentId, isFinalWinner = false) {
 
 LMSApp.prototype.startAiCallAnimation = function(dom) {
   try {
-    const currentClassId = this._aiPickerSelectedClass || '6A';
-    const students = ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => (s.classId || '6A') === currentClassId);
+    const helper = typeof LMSClassHelper !== 'undefined' ? LMSClassHelper : null;
+    const allClasses = helper ? helper.collectClasses(typeof db !== 'undefined' ? db : null, null, false) : [];
+    const sel = helper ? helper.resolveSelection(allClasses, this._aiPickerSelectedClass || '', '') : { classId: this._aiPickerSelectedClass || '' };
+    const currentClassId = sel.classId;
+    const students = currentClassId
+      ? (helper ? helper.getStudentsByClass(typeof db !== 'undefined' ? db : null, currentClassId, '', allClasses) : ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId === currentClassId))
+      : [];
     
     if (students.length === 0) {
       if (this.showToast) this.showToast('⚠️ Không tìm thấy học sinh trong lớp được chọn!');
@@ -33655,7 +33591,9 @@ LMSApp.prototype.submitAiPickerScore = function(dom) {
     }
 
     const student = this._currentSelectedAiStudent;
-    const currentClassId = this._aiPickerSelectedClass || student.classId || '6A';
+    const helper = typeof LMSClassHelper !== 'undefined' ? LMSClassHelper : null;
+    const rawCid = this._aiPickerSelectedClass || student.classId || '';
+    const currentClassId = helper ? (helper.cleanClassName(rawCid) || rawCid) : rawCid;
     const currentSubjectId = this._aiPickerSelectedSubject || 'toan';
 
     const res = (typeof db !== 'undefined' && db.pushOrUpdateRegularScore) ? db.pushOrUpdateRegularScore(student.id, currentClassId, currentSubjectId, scoreVal) : null;
@@ -33680,14 +33618,23 @@ LMSApp.prototype.submitAiPickerScore = function(dom) {
 LMSApp.prototype.render_ai_picker = function(dom) {
   if (!db) return;
 
-  const classesList = (db.getClassesList && db.getClassesList().length > 0) ? db.getClassesList() : ((db.state && db.state.classesList) ? db.state.classesList : []);
+  const helper = typeof LMSClassHelper !== 'undefined' ? LMSClassHelper : null;
+  const classesList = helper
+    ? helper.collectClasses(db, null, true)
+    : ((db.getClassesList && db.getClassesList().length > 0) ? db.getClassesList() : ((db.state && db.state.classesList) ? db.state.classesList : []));
   const subjectsList = (db.getSubjects && db.getSubjects().length > 0) ? db.getSubjects() : ((db.state && db.state.subjectsList) ? db.state.subjectsList : []);
-  const currentClassId = this._aiPickerSelectedClass || (classesList[0] ? (classesList[0].name || classesList[0].id) : '');
+  const resolved = helper
+    ? helper.resolveSelection(classesList, this._aiPickerSelectedClass || '', '')
+    : { classId: this._aiPickerSelectedClass || (classesList[0] ? (classesList[0].name || classesList[0].id) : '') };
+  const currentClassId = resolved.classId;
+  this._aiPickerSelectedClass = currentClassId;
   const currentSubjectId = this._aiPickerSelectedSubject || 'toan';
   const currentCamMode = this._aiPickerCamMode || 'webcam';
 
   const studentsList = (db.getStudents ? db.getStudents() : []);
-  const studentsInClass = currentClassId ? studentsList.filter(s => (s.classId || '') === currentClassId) : [];
+  const studentsInClass = currentClassId
+    ? (helper ? helper.getStudentsByClass(db, currentClassId, '', classesList) : studentsList.filter(s => (s.classId || '') === currentClassId))
+    : [];
   const displayStudents = studentsInClass;
 
   const facePositions = [
@@ -33751,7 +33698,13 @@ LMSApp.prototype.render_ai_picker = function(dom) {
             <label style="display: block; font-size: 0.76rem; font-weight: 800; color: #64748b; margin-bottom: 0.3rem; text-transform: uppercase;">🏫 Chọn Lớp Học:</label>
             <select id="ai-picker-select-class" style="padding: 0.55rem 0.9rem; border-radius: 10px; border: 1.5px solid #cbd5e1; font-weight: 700; font-size: 0.88rem; color: #1e293b; background: #f8fafc; cursor: pointer; outline: none;">
               ${classesList.length > 0
-                ? classesList.map(c => `<option value="${c.name || c.id}" ${(c.name || c.id) === currentClassId ? 'selected' : ''}>Lớp ${c.name || c.id} (${studentsList.filter(s => s.classId === (c.name || c.id)).length} học sinh)</option>`).join('')
+                ? classesList.map(c => {
+                    const cid = c.id || c.name;
+                    const cnt = helper ? helper.getStudentsByClass(db, cid, '', classesList).length : studentsList.filter(s => s && s.classId === cid).length;
+                    const label = helper ? helper.formatClassDisplay(c.name || cid) : ('Lớp ' + (c.name || cid));
+                    const isSel = helper ? (helper.normalizeClassKey(cid) === helper.normalizeClassKey(currentClassId)) : (cid === currentClassId);
+                    return `<option value="${cid}" ${isSel ? 'selected' : ''}>${label} (${cnt} học sinh)</option>`;
+                  }).join('')
                 : `<option value="">-- Chưa có lớp nào --</option>`}
             </select>
           </div>
@@ -34461,7 +34414,7 @@ if (typeof window !== 'undefined') {
 // ══════════════════════════════════════════════════════════════════════════════
 // GAME AI ĐÀO VÀNG CHỌN HỌC SINH & GHI ĐIỂM THƯỜNG XUYÊN (THÔNG TƯ 22) - NÂNG CẤP FULL
 // ══════════════════════════════════════════════════════════════════════════════
-LMSApp.prototype.showGoldMinerModal = function(classId = '6A', subjectId = 'toan', passedQuestions = null) {
+LMSApp.prototype.showGoldMinerModal = function(classId = '', subjectId = 'toan', passedQuestions = null) {
   if (passedQuestions && Array.isArray(passedQuestions) && passedQuestions.length > 0) {
     window._activeGameQuestions = passedQuestions;
     if (typeof window.AITeachingTools !== 'undefined') window.AITeachingTools._goldMinerQuestions = passedQuestions;
@@ -34473,30 +34426,30 @@ LMSApp.prototype.showGoldMinerModal = function(classId = '6A', subjectId = 'toan
   modal.id = 'gold-miner-modal';
   modal.style.cssText = 'position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(11,19,41,0.95); backdrop-filter:blur(16px); display:flex; align-items:center; justify-content:center; z-index:99999; padding:0.75rem; animation:fadeIn 0.25s ease-out;';
 
-  let cId = classId || '6A';
   let sId = subjectId || 'toan';
+  const helper = typeof LMSClassHelper !== 'undefined' ? LMSClassHelper : null;
+  const allClasses = helper
+    ? helper.collectClasses(typeof db !== 'undefined' ? db : null, null, true)
+    : ((typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : []);
+  const prefGrade = (typeof window.AITeachingTools !== 'undefined' && window.AITeachingTools.icebreaker && window.AITeachingTools.icebreaker.grade)
+    ? window.AITeachingTools.icebreaker.grade
+    : '';
+  const sel = helper
+    ? helper.resolveSelection(allClasses, classId || this._aiPickerSelectedClass || '', prefGrade)
+    : { classId: (allClasses[0] ? allClasses[0].id : (classId || '')), grade: prefGrade || '6' };
+  let cId = sel.classId;
+  let activeGrade = sel.grade || '6';
+  if (cId) this._aiPickerSelectedClass = cId;
 
-  const allClasses = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
-  if ((!cId || !allClasses.some(c => c.id === cId)) && allClasses.length > 0) {
-    cId = allClasses[0].id;
-  }
   const allSubjects = (typeof db !== 'undefined' && db.getSubjects) ? db.getSubjects() : [
     { id: 'toan', name: 'Môn Toán' }, { id: 'van', name: 'Môn Ngữ Văn' }, { id: 'anh', name: 'Môn Tiếng Anh' },
     { id: 'khtn', name: 'Môn KHTN' }, { id: 'lsdl', name: 'Môn Lịch sử & Địa lí' }
   ];
 
-  let activeGrade = (cId && typeof cId === 'string' && cId.length > 0) ? cId.charAt(0) : '6';
-
-  let students = ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId && String(s.classId) === String(cId));
-  if (students.length === 0) {
-    students = [
-      { id: `hs_${cId.toLowerCase()}_1`, name: 'Hoàng Văn Kiên', classId: cId },
-      { id: `hs_${cId.toLowerCase()}_2`, name: 'Ngọc Hà', classId: cId },
-      { id: `hs_${cId.toLowerCase()}_3`, name: 'Đức Mạnh', classId: cId },
-      { id: `hs_${cId.toLowerCase()}_4`, name: 'Phương Linh', classId: cId },
-      { id: `hs_${cId.toLowerCase()}_5`, name: 'Minh Tuấn', classId: cId }
-    ];
-  }
+  let students = cId
+    ? (helper ? helper.getStudentsByClass(typeof db !== 'undefined' ? db : null, cId, activeGrade, allClasses) : ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId && String(s.classId) === String(cId)))
+    : [];
+  const filteredMinerClasses = allClasses.filter(c => helper ? helper.matchesGrade(c, activeGrade) : (c.grade || c.id.charAt(0)) === activeGrade);
 
   // Web Audio Synthesizer for Cable Launch, Pulley Reel, Catch Chime & Fanfare Victory
   let audioCtx = null;
@@ -34594,10 +34547,10 @@ LMSApp.prototype.showGoldMinerModal = function(classId = '6A', subjectId = 'toan
         <div style="display:flex; align-items:center; gap:0.75rem;">
           <span style="font-size:1.8rem; animation:pulse 2s infinite;">⛏️</span>
           <div>
-            <h3 style="margin:0; font-family:var(--font-title); font-size:1.3rem; font-weight:900; color:#fbbf24;">
-              TRÒ CHƠI AI ĐÀO VÀNG CHỌN HỌC SINH – LỚP ${cId}
+            <h3 id="miner-header-title" style="margin:0; font-family:var(--font-title); font-size:1.3rem; font-weight:900; color:#fbbf24;">
+              ${cId ? ('TRÒ CHƠI AI ĐÀO VÀNG CHỌN HỌC SINH – LỚP ' + cId) : 'TRÒ CHƠI AI ĐÀO VÀNG CHỌN HỌC SINH'}
             </h3>
-            <div style="font-size:0.8rem; color:#cbd5e1;">Có <b style="color:#facc15;">${students.length} kho báu bí ẩn</b> chứa tên học sinh dưới hầm mỏ</div>
+            <div id="miner-header-sub" style="font-size:0.8rem; color:#cbd5e1;">${students.length > 0 ? ('Có <b style="color:#facc15;">' + students.length + ' kho báu bí ẩn</b> chứa tên học sinh dưới hầm mỏ') : '⚠️ Lớp này chưa có học sinh thực tế trong danh sách'}</div>
           </div>
         </div>
         <button id="miner-modal-close" style="background:rgba(255,255,255,0.15); border:none; color:#fff; width:40px; height:40px; border-radius:50%; font-size:1.2rem; cursor:pointer; display:flex; align-items:center; justify-content:center; transition:background 0.15s;">✕</button>
@@ -34616,9 +34569,11 @@ LMSApp.prototype.showGoldMinerModal = function(classId = '6A', subjectId = 'toan
         <div style="display:flex; align-items:center; gap:0.4rem;">
           <label style="font-size:0.82rem; font-weight:800; color:#fbbf24;">🏫 Lớp:</label>
           <select id="miner-sel-class" style="height:34px; padding:0 0.7rem; border-radius:10px; border:1.5px solid #6366f1; background:#1e1b4b; color:#fff; font-weight:800; font-size:0.85rem;">
-            ${allClasses.filter(c => (c.grade || c.id.charAt(0)) === activeGrade).map(c => `
-              <option value="${c.id}" ${c.id === cId ? 'selected' : ''}>Lớp ${c.name || c.id}</option>
-            `).join('')}
+            ${filteredMinerClasses.length > 0
+              ? filteredMinerClasses.map(c => `
+                  <option value="${c.id}" ${c.id === cId ? 'selected' : ''}>${helper ? helper.formatClassDisplay(c.name || c.id) : ('Lớp ' + (c.name || c.id))}</option>
+                `).join('')
+              : `<option value="">-- Khối ${activeGrade} chưa có lớp --</option>`}
           </select>
         </div>
 
@@ -35337,25 +35292,24 @@ LMSApp.prototype.showGoldMinerModal = function(classId = '6A', subjectId = 'toan
 
   // Reload Class & Randomize Nugget Positions
   const reloadMinerClassData = (newClassId) => {
-    cId = newClassId;
-    students = ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => (s.classId || '6A') === cId);
-    if (students.length === 0) {
-      students = [
-        { id: `hs_${cId.toLowerCase()}_1`, name: 'Hoàng Văn Kiên', classId: cId },
-        { id: `hs_${cId.toLowerCase()}_2`, name: 'Ngọc Hà', classId: cId },
-        { id: `hs_${cId.toLowerCase()}_3`, name: 'Đức Mạnh', classId: cId },
-        { id: `hs_${cId.toLowerCase()}_4`, name: 'Phương Linh', classId: cId },
-        { id: `hs_${cId.toLowerCase()}_5`, name: 'Minh Tuấn', classId: cId }
-      ];
-    }
+    cId = newClassId || '';
+    if (cId) this._aiPickerSelectedClass = cId;
+    students = cId
+      ? (helper ? helper.getStudentsByClass(typeof db !== 'undefined' ? db : null, cId, activeGrade, allClasses) : ((typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : []).filter(s => s && s.classId && String(s.classId) === String(cId)))
+      : [];
     nuggets = generateClassNuggets(students);
     selectedStudent = null;
+
+    const headerTitle = modal.querySelector('#miner-header-title');
+    if (headerTitle) headerTitle.textContent = cId ? `TRÒ CHƠI AI ĐÀO VÀNG CHỌN HỌC SINH – LỚP ${cId}` : 'TRÒ CHƠI AI ĐÀO VÀNG CHỌN HỌC SINH';
+    const headerSub = modal.querySelector('#miner-header-sub');
+    if (headerSub) headerSub.innerHTML = students.length > 0 ? `Có <b style="color:#facc15;">${students.length} kho báu bí ẩn</b> chứa tên học sinh dưới hầm mỏ` : '⚠️ Lớp này chưa có học sinh thực tế trong danh sách';
 
     const winnerDisp = modal.querySelector('#miner-winner-display');
     if (winnerDisp) {
       winnerDisp.innerHTML = `
         <span style="font-size:2.5rem; margin-bottom:0.3rem;">🎁</span>
-        <div style="font-size:0.9rem; color:#94a3b8; font-weight:600;">Nhấn thả mỏ câu để gắp kho báu lớp ${cId}!</div>
+        <div style="font-size:0.9rem; color:#94a3b8; font-weight:600;">${cId ? (students.length > 0 ? `Nhấn thả mỏ câu để gắp kho báu lớp ${cId}!` : `Lớp ${cId} chưa có học sinh thực tế`) : `Khối ${activeGrade} chưa có lớp học nào`}</div>
       `;
     }
   };
@@ -35373,10 +35327,15 @@ LMSApp.prototype.showGoldMinerModal = function(classId = '6A', subjectId = 'toan
       });
       btn.style.background = '#3b82f6';
 
-      const filteredClasses = allClasses.filter(c => (c.grade || c.id.charAt(0)) === activeGrade);
+      const filteredClasses = allClasses.filter(c => helper ? helper.matchesGrade(c, activeGrade) : (c.grade || c.id.charAt(0)) === activeGrade);
       if (selClassEl) {
-        selClassEl.innerHTML = filteredClasses.map(c => `<option value="${c.id}">Lớp ${c.name || c.id}</option>`).join('');
-        if (filteredClasses.length > 0) reloadMinerClassData(filteredClasses[0].id);
+        if (filteredClasses.length > 0) {
+          selClassEl.innerHTML = filteredClasses.map(c => `<option value="${c.id}">${helper ? helper.formatClassDisplay(c.name || c.id) : ('Lớp ' + (c.name || c.id))}</option>`).join('');
+          reloadMinerClassData(filteredClasses[0].id);
+        } else {
+          selClassEl.innerHTML = `<option value="">-- Khối ${activeGrade} chưa có lớp --</option>`;
+          reloadMinerClassData('');
+        }
       }
     };
   });
@@ -35675,9 +35634,9 @@ if (typeof window !== 'undefined') {
   }
 
 
-  window.showLuckyWheelModal = function(c, s) {
-    if (window.app && window.app.showLuckyWheelModal) window.app.showLuckyWheelModal(c, s);
-    else if (LMSApp.prototype.showLuckyWheelModal) LMSApp.prototype.showLuckyWheelModal(c, s);
+  window.showLuckyWheelModal = function(c, s, q) {
+    if (window.app && window.app.showLuckyWheelModal) window.app.showLuckyWheelModal(c, s, q);
+    else if (LMSApp.prototype.showLuckyWheelModal) LMSApp.prototype.showLuckyWheelModal(c, s, q);
   };
 
   window.showGoldMinerModal = function(c, s, q) {

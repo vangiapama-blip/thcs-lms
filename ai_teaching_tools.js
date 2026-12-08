@@ -647,7 +647,8 @@ window.AITeachingTools = {
     const payload = tool.payload || {};
     const questions = payload.questions || [];
     const grade = payload.grade || '6';
-    const classId = grade + 'A';
+    const selCls = this._resolveRealClassSelection ? this._resolveRealClassSelection(payload.classId || '', grade) : { classId: '', grade };
+    const classId = selCls.classId;
     const subId = payload.subjectId || 'toan';
     const subName = payload.subjectName || (subId === 'toan' ? 'Toán học' : (subId === 'van' ? 'Ngữ văn' : 'Môn học'));
 
@@ -677,11 +678,11 @@ window.AITeachingTools = {
           LMSApp.prototype.showLuckyWheelModal(classId, subId, questions);
         }
       } else if (tool.toolKey === 'duckrace') {
-        this._startDuckRaceArena(subName);
+        this._startDuckRaceArena(subName, { grade, subjectId: subId, classId });
       } else if (tool.toolKey === 'headtilt') {
         this._startHeadTiltArena({ mode: 'practice', points: payload.pointsPerQ || 100, thinkTime: payload.timeLimit || 10, holdTime: 2.0, useCamera: true, sound: true, subName }, questions);
       } else if (tool.toolKey === 'tugofwar') {
-        this._startTugOfWarArena(subName);
+        this._startTugOfWarArena(subName, { grade, subjectId: subId, classId });
       } else if (tool.toolKey === 'minesweeper') {
         this._startMinesweeperArena(subName);
       } else if (tool.toolKey === 'fruitninja') {
@@ -691,7 +692,7 @@ window.AITeachingTools = {
       } else if (tool.toolKey === 'trainorder') {
         this._startTrainOrderArena(subName);
       } else if (tool.toolKey === 'luckycamera') {
-        this._startLuckyCameraArena(subName);
+        this._startLuckyCameraArena(subName, { grade, subjectId: subId, classId });
       } else if (tool.toolKey === 'plickers') {
         this._startPlickersArena(subName);
       } else if (tool.toolKey === 'mysterypuzzle') {
@@ -909,33 +910,96 @@ window.AITeachingTools = {
   },
 
   // ═══════════════════════════════════════════════════════════════
-  // HELPER: GET CLASS STUDENTS ROSTER FROM DATABASE
+  // HELPER: GET REAL CLASSES & STUDENTS ROSTER FROM DATABASE
   // ═══════════════════════════════════════════════════════════════
-  _getClassStudentsList() {
+  _getRealClasses(gradeFilter = null) {
     try {
-      if (typeof db !== 'undefined' && db.getStudents) {
-        const list = db.getStudents();
-        if (Array.isArray(list) && list.length > 0) return list.map(s => s.name || s.fullName || 'Học sinh');
+      if (typeof LMSClassHelper !== 'undefined' && LMSClassHelper.collectClasses) {
+        return LMSClassHelper.collectClasses(typeof db !== 'undefined' ? db : null, gradeFilter, true);
       }
-      if (window.DB && window.DB.state && window.DB.state.students && Array.isArray(window.DB.state.students) && window.DB.state.students.length > 0) {
-        return window.DB.state.students.map(s => s.name || s.fullName || 'Học sinh');
+      if (typeof db !== 'undefined' && typeof db.getClasses === 'function') {
+        return db.getClasses() || [];
       }
     } catch(e) {}
-    return [
-      'Nguyễn Văn An', 'Trần Thị Bích', 'Lê Hoàng Châu', 'Phạm Minh Đức',
-      'Đỗ Thảo Hương', 'Vũ Tuấn Kiệt', 'Bùi Gia Linh', 'Hoàng Nhật Nam',
-      'Dương Quỳnh Nga', 'Lý Hải Quân', 'Ngô Quốc Thắng', 'Trịnh Cẩm Tú'
-    ];
+    return [];
+  },
+
+  _resolveRealClassSelection(preferredClassId = '', preferredGrade = '') {
+    const allClasses = this._getRealClasses();
+    if (typeof LMSClassHelper !== 'undefined' && LMSClassHelper.resolveSelection) {
+      return LMSClassHelper.resolveSelection(allClasses, preferredClassId, preferredGrade);
+    }
+    const cid = preferredClassId || (allClasses[0] ? (allClasses[0].name || allClasses[0].id) : '');
+    return { classId: cid, grade: preferredGrade || '6', classObj: allClasses[0] || null };
+  },
+
+  _getRealStudents(classId, prefGrade = '', knownClasses = null) {
+    try {
+      if (typeof LMSClassHelper !== 'undefined' && LMSClassHelper.getStudentsByClass) {
+        return LMSClassHelper.getStudentsByClass(typeof db !== 'undefined' ? db : null, classId, prefGrade, knownClasses);
+      }
+      if (typeof db !== 'undefined' && typeof db.getStudents === 'function') {
+        const list = db.getStudents() || [];
+        return classId ? list.filter(s => s && String(s.classId || s.className || '') === String(classId)) : list;
+      }
+    } catch(e) {}
+    return [];
+  },
+
+  _formatClassLabel(nameOrId) {
+    if (typeof LMSClassHelper !== 'undefined' && LMSClassHelper.formatClassDisplay) {
+      return LMSClassHelper.formatClassDisplay(nameOrId);
+    }
+    const clean = String(nameOrId || '').replace(/^(?:lớp|lop)\s+/i, '').trim();
+    return clean ? ('Lớp ' + clean) : '';
+  },
+
+  _getClassStudentsList(classId = '') {
+    try {
+      const classes = this._getRealClasses();
+      const targetCid = classId || (classes[0] ? classes[0].id : '');
+      if (targetCid) {
+        const matched = this._getRealStudents(targetCid, '', classes);
+        return matched.map(s => s.name || s.fullName || 'Học sinh');
+      }
+      if (typeof db !== 'undefined' && db.getStudents) {
+        const list = db.getStudents();
+        if (Array.isArray(list)) return list.map(s => s.name || s.fullName || 'Học sinh');
+      }
+    } catch(e) {}
+    return [];
   },
 
   // ═══════════════════════════════════════════════════════════════
   // GAME 8: ĐUA VỊT GỌI HỌC SINH (DUCK RACE QUIZ AI) - MEGA DELUXE + BGM
   // ═══════════════════════════════════════════════════════════════
-  _startDuckRaceArena(subName) {
+  _startDuckRaceArena(subName, opts = {}) {
     const old = document.getElementById('duckrace-arena-modal');
     if (old) old.remove();
 
-    const students = this._getClassStudentsList();
+    const drAllClasses = this._getRealClasses();
+    const drGrade = (opts && opts.grade && opts.grade !== 'all') ? opts.grade : ((this.icebreaker && this.icebreaker.grade) || '');
+    const drSel = this._resolveRealClassSelection((opts && opts.classId) || '', drGrade);
+    let selectedClassId_dr = drSel.classId;
+    const activeSubId_dr = (opts && opts.subjectId) || (this.icebreaker && this.icebreaker.subjectId) || 'toan';
+
+    const getDuckStudents = (cid) => {
+      if (cid) {
+        return this._getRealStudents(cid, drGrade, drAllClasses).map(s => ({
+          id: s.id || ('HS_' + (s.name || '0')),
+          name: s.name || s.fullName || 'Học sinh',
+          classId: cid
+        }));
+      }
+      const allSt = (typeof db !== 'undefined' && typeof db.getStudents === 'function') ? (db.getStudents() || []) : [];
+      return allSt.map(s => ({
+        id: s.id || ('HS_' + (s.name || '0')),
+        name: s.name || s.fullName || 'Học sinh',
+        classId: s.classId || ''
+      }));
+    };
+
+    let students = getDuckStudents(selectedClassId_dr);
 
     const modal = document.createElement('div');
     modal.id = 'duckrace-arena-modal';
@@ -982,10 +1046,21 @@ window.AITeachingTools = {
           <div style="text-align:center;max-width:560px;padding:2.5rem;background:linear-gradient(145deg, rgba(30,41,59,0.92), rgba(15,23,42,0.95));border:2px solid rgba(56,189,248,0.5);border-radius:24px;box-shadow:0 25px 60px rgba(0,0,0,0.6), 0 0 40px rgba(14,165,233,0.3);animation:floatUp .4s cubic-bezier(0.16,1,0.3,1);">
             <div style="font-size:3.8rem;margin-bottom:.5rem;filter:drop-shadow(0 0 20px rgba(253,224,71,0.8));">🏁🦆🏁</div>
             <h2 style="font-size:2rem;font-weight:900;margin:0 0 .5rem;background:linear-gradient(90deg,#fde047,#38bdf8,#a855f7);-webkit-background-clip:text;-webkit-text-fill-color:transparent;text-shadow:0 4px 15px rgba(0,0,0,0.4);">SẴN SÀNG XUẤT PHÁT!</h2>
-            <p style="color:#bae6fd;font-size:.95rem;line-height:1.5;margin:0 0 1.8rem;font-weight:500;">
+            <p style="color:#bae6fd;font-size:.95rem;line-height:1.5;margin:0 0 1.1rem;font-weight:500;">
               Tất cả các chú vịt đại diện cho học sinh đã tập trung đầy đủ tại <strong style="color:#fde047;">VẠCH XUẤT PHÁT</strong>.<br>
-              Hãy bấm nút bên dưới để đếm ngược <strong>3... 2... 1...</strong> và bắt đầu cuộc đua sôi động!
+              Hãy chọn lớp học và bấm nút bên dưới để đếm ngược <strong>3... 2... 1...</strong> và bắt đầu!
             </p>
+            <div style="display:flex;align-items:center;justify-content:center;gap:.65rem;margin-bottom:1.4rem;flex-wrap:wrap;">
+              <label style="color:#fde047;font-weight:800;font-size:.92rem;">🏫 Chọn lớp:</label>
+              <select id="dr-class-select" style="background:#0f172a;color:#fff;border:2px solid #38bdf8;padding:.4rem .85rem;border-radius:12px;font-size:.92rem;font-weight:800;cursor:pointer;min-width:140px;">
+                ${drAllClasses.length > 0
+                  ? drAllClasses.map(c => `<option value="${c.id}" ${c.id === selectedClassId_dr ? 'selected' : ''}>${this._formatClassLabel(c.name || c.id)}</option>`).join('')
+                  : '<option value="">-- Chưa có lớp --</option>'}
+              </select>
+              <span id="dr-student-count-badge" style="background:#0284c7;color:#fff;font-size:.8rem;font-weight:800;padding:4px 12px;border-radius:999px;">
+                👥 ${students.length} HS
+              </span>
+            </div>
             <button id="dr-btn-launch" style="background:linear-gradient(135deg, #10b981 0%, #059669 50%, #047857 100%);color:#ffffff;border:3px solid #6ee7b7;padding:1rem 2.8rem;border-radius:50px;font-size:1.35rem;font-weight:900;cursor:pointer;letter-spacing:1px;box-shadow:0 10px 30px rgba(16,185,129,0.6), 0 0 30px rgba(110,231,183,0.5);transition:all .2s cubic-bezier(0.175,0.885,0.32,1.275);display:inline-flex;align-items:center;gap:.8rem;">
               <span>🚀</span> BẮT ĐẦU ĐUA NGAY!
             </button>
@@ -1422,20 +1497,24 @@ window.AITeachingTools = {
     let finishLineX = canvas.width - 150;
 
     // INITIALIZE DUCKS
-    const duckCount = Math.min(students.length, 16);
-    const activeStudents = students.slice(0, duckCount);
+    let duckCount = Math.min(students.length, 16);
+    let activeStudents = students.slice(0, duckCount);
     
     let ducks = [];
 
     function initDucks() {
       finishLineX = canvas.width - 150;
+      duckCount = Math.min(students.length, 16);
+      activeStudents = students.slice(0, duckCount);
       const laneHeight = (canvas.height - 110) / Math.max(duckCount, 1);
-      ducks = activeStudents.map((name, i) => {
+      ducks = activeStudents.map((stu, i) => {
         const pal = duckColors[i % duckColors.length];
         const acc = accessories[i % accessories.length];
         return {
           id: i + 1,
-          name: name,
+          studentId: stu.id || ('HS_' + i),
+          name: stu.name || stu,
+          classId: stu.classId || selectedClassId_dr || '',
           palette: pal,
           accessory: acc,
           x: 45 + (i % 2 === 0 ? 0 : 15), // Neatly aligned behind start line
@@ -2169,8 +2248,23 @@ window.AITeachingTools = {
     }
 
     // BIND BUTTONS IN OVERLAYS
+    const drClassSelect = modal.querySelector('#dr-class-select');
+    if (drClassSelect) {
+      drClassSelect.addEventListener('change', () => {
+        selectedClassId_dr = drClassSelect.value;
+        students = getDuckStudents(selectedClassId_dr);
+        const badge = modal.querySelector('#dr-student-count-badge');
+        if (badge) badge.textContent = `👥 ${students.length} HS`;
+        initDucks();
+      });
+    }
+
     const launchBtn = modal.querySelector('#dr-btn-launch');
     launchBtn.onclick = () => {
+      if (students.length === 0) {
+        alert('⚠️ Lớp ' + (selectedClassId_dr || '') + ' chưa có học sinh thực tế! Vui lòng thêm học sinh hoặc chọn lớp khác.');
+        return;
+      }
       startCountdownSequence();
     };
 
@@ -2189,12 +2283,13 @@ window.AITeachingTools = {
       if (!winner) return;
       cleanupAndClose();
       if (typeof window !== 'undefined' && typeof window.openStudentInteractiveQuestionChallenge === 'function') {
+        const wGrade = (typeof LMSClassHelper !== 'undefined' && LMSClassHelper.extractGradeNum(selectedClassId_dr)) || drSel.grade || '6';
         window.openStudentInteractiveQuestionChallenge({
-          student: { name: winner.name, id: 'HS_' + winner.name, classId: '6A' },
+          student: { name: winner.name, id: winner.studentId || ('HS_' + winner.name), classId: winner.classId || selectedClassId_dr || 'Chung' },
           gameTitle: '🏆 ĐUA VỊT VỀ ĐÍCH',
           gameKey: 'duckrace',
-          subjectId: 'toan',
-          grade: '6',
+          subjectId: activeSubId_dr,
+          grade: wGrade,
           startImmediately: true
         });
       } else {
@@ -2235,7 +2330,7 @@ window.AITeachingTools = {
   // ═══════════════════════════════════════════════════════════════
   // GAME 9: KÉO CO KIẾN THỨC (KNOWLEDGE TUG-OF-WAR ARENA) - MEGA MASCOTS EDITION
   // ═══════════════════════════════════════════════════════════════
-  _startTugOfWarArena(subName) {
+  _startTugOfWarArena(subName, opts = {}) {
     const old = document.getElementById('tugofwar-modal');
     if (old) old.remove();
 
@@ -2263,22 +2358,24 @@ window.AITeachingTools = {
     let blueTeam = [];
     let redTeam  = [];
 
-    // Lấy danh sách lớp + học sinh từ DB
-    const allClasses = (typeof db !== 'undefined' && db.getClasses) ? db.getClasses() : [];
-    const allStudents = (typeof db !== 'undefined' && db.getStudents) ? db.getStudents() : [];
+    // Lấy danh sách lớp + học sinh thực tế từ DB (chuẩn hóa ID/tên lớp)
+    const allClasses = this._getRealClasses();
+    const towGrade = (opts && opts.grade && opts.grade !== 'all') ? opts.grade : ((this.icebreaker && this.icebreaker.grade) || '');
+    const towSel = this._resolveRealClassSelection((opts && opts.classId) || '', towGrade);
+    let selectedClassId_tow = towSel.classId;
 
     // Hàm chia ngẫu nhiên học sinh của lớp thành 2 đội
-    function splitTeamsRandom(classId) {
-      const pool = allStudents.filter(s => s && String(s.classId) === String(classId));
+    const splitTeamsRandom = (classId) => {
+      const pool = classId ? this._getRealStudents(classId, towGrade, allClasses) : [];
       const shuffled = [...pool].sort(() => Math.random() - 0.5);
       const half = Math.ceil(shuffled.length / 2);
       blueTeam = shuffled.slice(0, half);
       redTeam  = shuffled.slice(half);
-    }
+    };
 
-    // Nếu có lớp, chia mặc định cho lớp đầu tiên
-    if (allClasses.length > 0) {
-      splitTeamsRandom(allClasses[0].id);
+    // Nếu có lớp, chia mặc định cho lớp được chọn
+    if (selectedClassId_tow) {
+      splitTeamsRandom(selectedClassId_tow);
     }
 
     const modal = document.createElement('div');
@@ -2367,7 +2464,7 @@ window.AITeachingTools = {
               <label style="color:#fde047;font-weight:800;font-size:.95rem;">🏫 Chọn lớp:</label>
               <select id="tow-class-select" style="background:#1e293b;color:#fff;border:2px solid #6366f1;padding:.45rem 1rem;border-radius:12px;font-size:.95rem;font-weight:700;cursor:pointer;min-width:140px;">
                 ${allClasses.length > 0
-                  ? allClasses.map(c => `<option value="${c.id}">${c.name || c.id}</option>`).join('')
+                  ? allClasses.map(c => `<option value="${c.id}" ${c.id === selectedClassId_tow ? 'selected' : ''}>${this._formatClassLabel(c.name || c.id)}</option>`).join('')
                   : '<option value="">-- Chưa có lớp --</option>'}
               </select>
               <button id="tow-btn-reshuffle" style="background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;border:none;padding:.45rem 1.2rem;border-radius:12px;font-size:.9rem;font-weight:800;cursor:pointer;display:flex;align-items:center;gap:.4rem;box-shadow:0 4px 14px rgba(109,40,217,0.5);transition:all .2s;">
@@ -7538,7 +7635,7 @@ window.AITeachingTools = {
   // ═══════════════════════════════════════════════════════════════
   // GAME 14: ỐNG KÍNH MAY MẮN AI (GRAND WIDESCREEN MODAL & SQUARE RETICLE)
   // ═══════════════════════════════════════════════════════════════
-  _startLuckyCameraArena(subName) {
+  _startLuckyCameraArena(subName, opts = {}) {
     const old = document.getElementById('luckycam-modal');
     if (old) old.remove();
 
@@ -7551,16 +7648,15 @@ window.AITeachingTools = {
     let currentRound = 1;
     const totalRounds = 4;
 
-    // ── LẤY LỚP + HỌC SINH TỪ DB ─────────────────────────────────────────
-    const allClasses_lc  = (typeof db !== 'undefined' && db.getClasses)   ? db.getClasses()   : [];
-    const allStudents_lc = (typeof db !== 'undefined' && db.getStudents)  ? db.getStudents()  : [];
-    let selectedClassId_lc = allClasses_lc.length > 0 ? allClasses_lc[0].id : '';
+    // ── LẤY LỚP + HỌC SINH THỰC TẾ TỪ DB ───────────────────────────────────────
+    const allClasses_lc  = this._getRealClasses();
+    const lcGrade = (opts && opts.grade && opts.grade !== 'all') ? opts.grade : ((this.icebreaker && this.icebreaker.grade) || '');
+    const lcSel = this._resolveRealClassSelection((opts && opts.classId) || '', lcGrade);
+    let selectedClassId_lc = lcSel.classId;
 
     const getClassStudents = (classId) => {
-      const pool = allStudents_lc.filter(s => s && String(s.classId) === String(classId));
-      return pool.length > 0
-        ? pool.map(s => s.name || s.fullName || 'Học sinh')
-        : ['Nguyễn Văn An', 'Trần Thị Mai', 'Lê Hoàng Nam', 'Phạm Minh Đức', 'Vũ Quỳnh Anh', 'Đặng Quốc Huy', 'Bùi Thu Trang', 'Hoàng Bảo Ngọc'];
+      if (!classId) return [];
+      return this._getRealStudents(classId, lcGrade, allClasses_lc).map(s => s.name || s.fullName || 'Học sinh');
     };
 
     let students = getClassStudents(selectedClassId_lc);
@@ -7699,7 +7795,7 @@ window.AITeachingTools = {
             <div style="font-size:1.25rem;font-weight:900;color:#d97706;letter-spacing:3px;margin-top:1.8rem;text-transform:uppercase;">ỐNG KÍNH ĐÃ KHÓA MỤC TIÊU</div>
             
             <h2 id="lc-called-student-name" style="font-size:3.2rem;font-weight:900;color:#0f172a;margin:.6rem 0 1rem;">
-              Mời bạn: <span style="color:#0d9488;">Nguyễn Văn An</span>!
+              Mời bạn: <span style="color:#0d9488;">Học sinh</span>!
             </h2>
 
             <p style="color:#475569;font-size:1.25rem;line-height:1.6;margin:0 0 2.6rem;font-weight:600;">
@@ -7724,7 +7820,7 @@ window.AITeachingTools = {
             <div style="font-size:1.15rem;font-weight:900;color:#0d9488;letter-spacing:3px;margin-top:1.6rem;text-transform:uppercase;">PHONG BAO MAY MẮN</div>
             
             <h2 id="lc-locked-student-title" style="font-size:2.4rem;font-weight:900;color:#0f172a;margin:.4rem 0 1.2rem;">
-              Thử thách dành cho: <span style="color:#0d9488;">Nguyễn Văn An</span>
+              Thử thách dành cho: <span style="color:#0d9488;">Học sinh</span>
             </h2>
 
             <!-- LARGE QUESTION BOX -->
@@ -7753,7 +7849,7 @@ window.AITeachingTools = {
               <label style="color:#0d9488;font-weight:800;font-size:.95rem;">🏫 Chọn lớp:</label>
               <select id="lc-class-select" style="background:#f0fdfa;color:#0f172a;border:2px solid #14b8a6;padding:.4rem .9rem;border-radius:12px;font-size:.95rem;font-weight:700;cursor:pointer;min-width:140px;">
                 ${allClasses_lc.length > 0
-                  ? allClasses_lc.map(c => `<option value="${c.id}">${c.name || c.id}</option>`).join('')
+                  ? allClasses_lc.map(c => `<option value="${c.id}" ${c.id === selectedClassId_lc ? 'selected' : ''}>${this._formatClassLabel(c.name || c.id)}</option>`).join('')
                   : '<option value="">-- Chưa có lớp --</option>'}
               </select>
               <span id="lc-student-count-badge" style="background:#14b8a6;color:#fff;font-size:.8rem;font-weight:800;padding:4px 12px;border-radius:999px;">
@@ -8091,7 +8187,7 @@ window.AITeachingTools = {
 
       if (scanInterval) clearInterval(scanInterval);
       scanInterval = setInterval(() => {
-        if (!isScanning) return;
+        if (!isScanning || students.length === 0) return;
         chosenStudent = students[Math.floor(Math.random() * students.length)];
         nameDisplay.textContent = chosenStudent;
       }, 70);
@@ -8443,7 +8539,13 @@ window.AITeachingTools = {
       });
     }
 
-    modal.querySelector('#lc-btn-launch').onclick = () => startCountdownSequence();
+    modal.querySelector('#lc-btn-launch').onclick = () => {
+      if (students.length === 0) {
+        alert('⚠️ Lớp ' + (selectedClassId_lc || '') + ' chưa có danh sách học sinh thực tế! Vui lòng thêm học sinh hoặc chọn lớp khác.');
+        return;
+      }
+      startCountdownSequence();
+    };
 
     // ── CLASS SELECT LOGIC ────────────────────────────────────────────────
     const lcClassSelect = modal.querySelector('#lc-class-select');
@@ -9358,11 +9460,11 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
   },
 
   _renderDuckRaceTab() {
-    this._renderGenericGameDashboard('duckrace', '8. GAME ĐUA VỊT VỀ ĐÍCH', '🦆', '#8b5cf6', 'linear-gradient(180deg, #ffffff 0%, #f5f3ff 100%)', 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)', (subName) => this._startDuckRaceArena(subName));
+    this._renderGenericGameDashboard('duckrace', '8. GAME ĐUA VỊT VỀ ĐÍCH', '🦆', '#8b5cf6', 'linear-gradient(180deg, #ffffff 0%, #f5f3ff 100%)', 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)', (subName, qs, opts) => this._startDuckRaceArena(subName, opts));
   },
 
   _renderTugOfWarTab() {
-    this._renderGenericGameDashboard('tugofwar', '9. GAME KÉO CO ĐỒNG ĐỘI', '🪢', '#ec4899', 'linear-gradient(180deg, #ffffff 0%, #fdf2f8 100%)', 'linear-gradient(135deg, #ec4899 0%, #db2777 100%)', (subName) => this._startTugOfWarArena(subName));
+    this._renderGenericGameDashboard('tugofwar', '9. GAME KÉO CO ĐỒNG ĐỘI', '🪢', '#ec4899', 'linear-gradient(180deg, #ffffff 0%, #fdf2f8 100%)', 'linear-gradient(135deg, #ec4899 0%, #db2777 100%)', (subName, qs, opts) => this._startTugOfWarArena(subName, opts));
   },
 
   _renderMinesweeperTab() {
@@ -9382,7 +9484,7 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
   },
 
   _renderLuckyCameraTab() {
-    this._renderGenericGameDashboard('luckycamera', '14. GAME ỐNG KÍNH MAY MẮN AI', '📸', '#3b82f6', 'linear-gradient(180deg, #ffffff 0%, #eff6ff 100%)', 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)', (subName) => this._startLuckyCameraArena(subName));
+    this._renderGenericGameDashboard('luckycamera', '14. GAME ỐNG KÍNH MAY MẮN AI', '📸', '#3b82f6', 'linear-gradient(180deg, #ffffff 0%, #eff6ff 100%)', 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)', (subName, qs, opts) => this._startLuckyCameraArena(subName, opts));
   },
 
 
@@ -10913,8 +11015,10 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
     this._renderGenericGameDashboard('goldminer', '6. GAME AI ĐÀO VÀNG GỌI HỌC SINH', '⛏️', '#f59e0b', 'linear-gradient(180deg, #ffffff 0%, #fffbeb 100%)', 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', (subName, loadedQs, opts) => {
       const selectedGrade = (opts && opts.grade && opts.grade !== 'all') ? opts.grade : ((this.icebreaker && this.icebreaker.grade) || '6');
       const sub = (opts && opts.subjectId) || (this.icebreaker && this.icebreaker.subjectId) || 'toan';
-      const cls = selectedGrade + 'A';
-      const qs = loadedQs || this._getLoadedQuestions('goldminer') || this._getDefaultQuestionsForGame('goldminer');
+      const cls = this._resolveRealClassSelection('', selectedGrade).classId;
+      const qs = loadedQs || this._getLoadedQuestions('goldminer') || this._getDefaultQuestionsForGame('goldminer', sub, selectedGrade);
+      this._goldMinerQuestions = qs;
+      window._activeGameQuestions = qs;
       if (typeof window.showGoldMinerModal === 'function') {
         window.showGoldMinerModal(cls, sub, qs);
       } else if (typeof window.app !== 'undefined' && window.app.showGoldMinerModal) {
@@ -10930,13 +11034,19 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
       'luckywheel', '5. VÒNG QUAY CHIẾC NÓN KỲ DIỆU (GỌI HỌC SINH & TRẮC NGHIỆM)', '🎡',
       '#6366f1', 'linear-gradient(180deg,#ffffff 0%,#eef2ff 100%)',
       'linear-gradient(135deg,#4f46e5,#4338ca)',
-      () => {
+      (subName, loadedQs, opts) => {
+        const selectedGrade = (opts && opts.grade && opts.grade !== 'all') ? opts.grade : ((this.icebreaker && this.icebreaker.grade) || '6');
+        const sub = (opts && opts.subjectId) || (this.icebreaker && this.icebreaker.subjectId) || 'toan';
+        const cls = this._resolveRealClassSelection('', selectedGrade).classId;
+        const qs = loadedQs || this._getLoadedQuestions('luckywheel') || this._getDefaultQuestionsForGame('luckywheel', sub, selectedGrade);
+        this._luckyWheelQuestions = qs;
+        window._activeGameQuestions = qs;
         if (typeof window.showLuckyWheelModal === 'function') {
-          window.showLuckyWheelModal();
+          window.showLuckyWheelModal(cls, sub, qs);
         } else if (typeof window.app !== 'undefined' && window.app.showLuckyWheelModal) {
-          window.app.showLuckyWheelModal();
+          window.app.showLuckyWheelModal(cls, sub, qs);
         } else if (typeof LMSApp !== 'undefined' && LMSApp.prototype.showLuckyWheelModal) {
-          LMSApp.prototype.showLuckyWheelModal();
+          LMSApp.prototype.showLuckyWheelModal(cls, sub, qs);
         }
       }
     );
@@ -15113,28 +15223,11 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
 
   _getPlickersClasses() {
     try {
-      if (typeof db !== 'undefined') {
-        if (typeof db.getClassesList === 'function') {
-          const list = db.getClassesList();
-          if (Array.isArray(list) && list.length > 0) {
-            return list.map(c => ({
-              id: c.name || c.id,
-              name: c.name || c.id,
-              grade: c.grade || (c.name ? c.name.charAt(0) : '6')
-            }));
-          }
-        }
-        if (typeof db.getClasses === 'function') {
-          const list = db.getClasses();
-          if (Array.isArray(list) && list.length > 0) {
-            return list.map(c => ({
-              id: c.name || c.id,
-              name: c.name || c.id,
-              grade: c.grade || (c.name ? c.name.charAt(0) : '6')
-            }));
-          }
-        }
-      }
+      return this._getRealClasses().map(c => ({
+        id: c.id || c.name,
+        name: c.name || c.id,
+        grade: c.grade || '6'
+      }));
     } catch(e) {
       console.warn('Error getting plickers classes from db:', e);
     }
@@ -15144,28 +15237,20 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
   _getStudentsForClass(classId) {
     if (!classId) return [];
     try {
-      // 1. Check custom imported class list in localStorage for this class
-      const customKey = 'plickers_custom_class_' + classId;
-      const customRaw = (typeof localStorage !== 'undefined') ? localStorage.getItem(customKey) : null;
-      if (customRaw) {
-        const parsed = JSON.parse(customRaw);
-        if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
+      // 1. Check custom imported class list in localStorage for this class (exact or normalized key)
+      if (typeof localStorage !== 'undefined') {
+        const cleanId = (typeof LMSClassHelper !== 'undefined') ? LMSClassHelper.cleanClassName(classId) : classId;
+        const customRaw = localStorage.getItem('plickers_custom_class_' + classId) || (cleanId ? localStorage.getItem('plickers_custom_class_' + cleanId) : null);
+        if (customRaw) {
+          const parsed = JSON.parse(customRaw);
+          if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
+        }
       }
 
-      // 2. Check Database students by classId from central db (Quản lý học sinh)
-      if (typeof db !== 'undefined' && typeof db.getStudents === 'function') {
-        const allStudents = db.getStudents();
-        if (Array.isArray(allStudents) && allStudents.length > 0) {
-          const target = String(classId).trim().toLowerCase();
-          const matched = allStudents.filter(s => {
-            if (!s) return false;
-            const sClass = String(s.classId || s.className || '').trim().toLowerCase();
-            return sClass === target;
-          });
-          if (matched && matched.length > 0) {
-            return matched.map(s => s.name || s.fullName || ('Học sinh ' + s.id));
-          }
-        }
+      // 2. Check Database students by classId from central db (chuẩn hóa ID/tên lớp)
+      const matched = this._getRealStudents(classId);
+      if (matched && matched.length > 0) {
+        return matched.map(s => s.name || s.fullName || ('Học sinh ' + s.id));
       }
     } catch(e) {
       console.warn('Error getting students for class in plickers:', e);
@@ -15489,8 +15574,9 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
     const old = document.getElementById('plickers-print-modal');
     if (old) old.remove();
 
-    const currentClassId = this._selectedPlickersClassId || '6A';
-    const activeClassList = this._getStudentsForClass(currentClassId);
+    const plClasses = this._getPlickersClasses();
+    const currentClassId = this._selectedPlickersClassId || (plClasses[0] ? plClasses[0].id : '');
+    const activeClassList = currentClassId ? this._getStudentsForClass(currentClassId) : [];
 
     // Helper: Generate distinct black & white Plickers/ArUco pattern SVG
     function getPlickersCardSvg(id, name, index) {
@@ -19634,10 +19720,14 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
       const stageTitle = `Ải ${idx + 1}/${stages.length}: ${stage.stageName || gameType}`;
 
       // GỌI TRỰC TIẾP CHÍNH XÁC NGUYÊN BẢN 100% CỦA TỪNG GAME
+      const mvGrade = (self.icebreaker && self.icebreaker.grade) || '6';
+      const mvSub = (self.icebreaker && self.icebreaker.subjectId) || 'toan';
+      const mvClassId = self._resolveRealClassSelection('', mvGrade).classId;
+
       if (gameType === 'goldminer') {
         // NGUYÊN BẢN GAME 6 ĐÀO VÀNG VỚI ĐÚNG SỐ LƯỢNG CÂU HỎI ĐÃ NẠP
-        const cls = (self.icebreaker && self.icebreaker.grade ? (self.icebreaker.grade + 'A') : '6A');
-        const sub = (self.icebreaker && self.icebreaker.subjectId) || 'toan';
+        const cls = mvClassId;
+        const sub = mvSub;
         const qs = (stage.questions && Array.isArray(stage.questions) && stage.questions.length > 0) 
           ? stage.questions 
           : (self._goldMinerQuestions || self._getLoadedQuestions('goldminer') || self._getDefaultQuestionsForGame('goldminer'));
@@ -19663,7 +19753,7 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
       } else if (gameType === 'tugofwar') {
         // NGUYÊN BẢN GAME 9 KÉO CO
         if (stage.questions && stage.questions.length > 0) self._duckRaceQuestions = stage.questions;
-        self._startTugOfWarArena(subName);
+        self._startTugOfWarArena(subName, { grade: mvGrade, subjectId: mvSub, classId: mvClassId });
       } else if (gameType === 'minesweeper') {
         // NGUYÊN BẢN GAME 10 DÒ MÌN
         if (stage.questions && stage.questions.length > 0) self._mineQuestions = stage.questions;
@@ -19675,15 +19765,15 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
       } else if (gameType === 'duckrace') {
         // NGUYÊN BẢN GAME 8 ĐUA VỊT
         if (stage.questions && stage.questions.length > 0) self._duckRaceQuestions = stage.questions;
-        self._startDuckRaceArena(subName);
+        self._startDuckRaceArena(subName, { grade: mvGrade, subjectId: mvSub, classId: mvClassId });
       } else if (gameType === 'trainorder') {
         // NGUYÊN BẢN GAME 13 ĐOÀN TÀU
         if (stage.carriages && stage.carriages.length > 0) self._trainCarriages = stage.carriages;
         self._startTrainOrderArena(subName);
       } else {
         // Mặc định: Game 6 Đào Vàng nguyên bản
-        const cls = '6A';
-        const sub = 'toan';
+        const cls = mvClassId;
+        const sub = mvSub;
         if (typeof window.showGoldMinerModal === 'function') {
           window.showGoldMinerModal(cls, sub, stage.questions);
         } else if (typeof window.app !== 'undefined' && window.app.showGoldMinerModal) {
@@ -20873,6 +20963,11 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
     const defaultLessonTitle = `Bài 1: Vòng quay thử thách môn ${subName} Khối ${gradeKey}`;
     const savedCount = (typeof db !== 'undefined' && db.getTeachingTools) ? db.getTeachingTools().filter(t => t.toolKey === 'challengewheel').length : 0;
     const loadedQs = this._getLoadedQuestions('challengewheel') || this._getChallengeWheelItems();
+    const cwClasses = this._getRealClasses();
+    const cwClassSel = this._resolveRealClassSelection(this._selectedChallengeWheelClassId || '', gradeKey);
+    const currentCwClassId = cwClassSel.classId;
+    this._selectedChallengeWheelClassId = currentCwClassId;
+    const cwStudentsCount = currentCwClassId ? this._getRealStudents(currentCwClassId, gradeKey, cwClasses).length : 0;
 
     area.innerHTML = `
       <div style="max-width:1250px; margin:0 auto; padding:0.5rem; animation:fadeIn 0.3s ease; display:flex; flex-direction:column; gap:1.25rem;">
@@ -20946,6 +21041,16 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
                 <option value="student_call">Quay gọi học sinh ngẫu nhiên</option>
                 <option value="team_battle">Thi đấu 2 Đội (Đội Đỏ vs Đội Xanh)</option>
               </select>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:0.5rem;">
+              <span style="font-weight:800; color:#334155; font-size:0.92rem;">🏫 Lớp học:</span>
+              <select id="cw-class-select" style="padding:0.45rem 0.85rem; border-radius:12px; border:2px solid #0284c7; font-weight:800; color:#0f172a; outline:none; background:#f0f9ff;">
+                ${cwClasses.length > 0
+                  ? cwClasses.map(c => `<option value="${c.id}" ${c.id === currentCwClassId ? 'selected' : ''}>${this._formatClassLabel(c.name || c.id)} (${this._getRealStudents(c.id, '', cwClasses).length} HS)</option>`).join('')
+                  : '<option value="">-- Chưa có lớp --</option>'}
+              </select>
+              <span id="cw-class-count" style="background:#e0f2fe;color:#0369a1;font-size:0.8rem;font-weight:800;padding:4px 10px;border-radius:999px;">👥 ${cwStudentsCount} HS</span>
             </div>
 
             <div style="display:flex; align-items:center; gap:0.5rem;">
@@ -21032,14 +21137,27 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
       };
     }
 
+    const cwClassSelEl = area.querySelector('#cw-class-select');
+    if (cwClassSelEl) {
+      cwClassSelEl.onchange = () => {
+        this._selectedChallengeWheelClassId = cwClassSelEl.value;
+        const cntEl = area.querySelector('#cw-class-count');
+        const cnt = this._selectedChallengeWheelClassId ? this._getRealStudents(this._selectedChallengeWheelClassId, '', cwClasses).length : 0;
+        if (cntEl) cntEl.textContent = `👥 ${cnt} HS`;
+      };
+    }
+
     const startBtn = area.querySelector('#btn-start-cw-gameshow-now');
     if (startBtn) {
       startBtn.onclick = () => {
         const modeEl = area.querySelector('#cw-game-mode-sel');
         const timerEl = area.querySelector('#cw-timer-limit-sel');
+        const clsEl = area.querySelector('#cw-class-select');
         const opts = {
           mode: modeEl ? modeEl.value : 'single',
-          timeLimit: timerEl ? parseInt(timerEl.value) : 30
+          timeLimit: timerEl ? parseInt(timerEl.value) : 30,
+          classId: clsEl ? clsEl.value : (this._selectedChallengeWheelClassId || ''),
+          grade: (area.querySelector('#dash-grade') && area.querySelector('#dash-grade').value) || gradeKey
         };
         this._launchChallengeWheelArena(subName, loadedQs, opts);
       };
@@ -21074,13 +21192,17 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
     let currentAngle = 0;
     let ledTick = 0;
 
-    // Student roster for student_call mode
-    const defaultStudents = [
-      "Nguyễn Văn An", "Trần Thị Bích", "Lê Hoàng Cường", "Phạm Thu Dung",
-      "Vũ Hải Đăng", "Đỗ Minh Khang", "Bùi Lan Hương", "Hoàng Quốc Huy",
-      "Đặng Thanh Mai", "Phan Gia Phúc", "Ngô Phương Thảo", "Trịnh Tiến Đạt"
-    ];
-    let curCalledStudent = "Cả lớp sẵn sàng!";
+    // Student roster for student_call mode (từ lớp thực tế trong DB)
+    const cwAllClasses = this._getRealClasses();
+    const cwPrefGrade = (opts && opts.grade && opts.grade !== 'all') ? opts.grade : ((this.icebreaker && this.icebreaker.grade) || '');
+    const cwClassResolved = this._resolveRealClassSelection((opts && opts.classId) || this._selectedChallengeWheelClassId || '', cwPrefGrade);
+    let selectedCwClassId = cwClassResolved.classId;
+    let cwStudents = selectedCwClassId
+      ? this._getRealStudents(selectedCwClassId, cwPrefGrade, cwAllClasses).map(s => s.name || s.fullName || 'Học sinh')
+      : [];
+    let curCalledStudent = selectedCwClassId
+      ? (cwStudents.length > 0 ? `Lớp ${selectedCwClassId} sẵn sàng!` : `Lớp ${selectedCwClassId} chưa có học sinh`)
+      : 'Chưa có lớp học';
 
     let audioCtx = null;
     try {
@@ -21583,12 +21705,16 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
       const spinCountEl = modal.querySelector('#cw-spin-count');
       if (spinCountEl) spinCountEl.textContent = spinCount;
 
-      // In student_call mode, pick a random student
+      // In student_call mode, pick a random real student from selected class
       if (mode === 'student_call') {
-        const randStudent = defaultStudents[Math.floor(Math.random() * defaultStudents.length)];
-        curCalledStudent = randStudent;
+        if (cwStudents.length > 0) {
+          const randStudent = cwStudents[Math.floor(Math.random() * cwStudents.length)];
+          curCalledStudent = randStudent;
+        } else {
+          curCalledStudent = selectedCwClassId ? `Lớp ${selectedCwClassId} chưa có HS thực tế` : 'Chưa chọn lớp có HS';
+        }
         const studentDisp = modal.querySelector('#cw-student-name-disp');
-        if (studentDisp) studentDisp.textContent = randStudent;
+        if (studentDisp) studentDisp.textContent = curCalledStudent;
       }
 
       synth.play('pop');

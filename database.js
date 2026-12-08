@@ -11,6 +11,243 @@ if (typeof localStorage === 'undefined') {
   };
 }
 
+/**
+ * Helper dùng chung toàn hệ thống để chuẩn hóa khối/lớp và lọc danh sách học sinh thực tế.
+ */
+const LMSClassHelper = {
+  extractGradeNum(val) {
+    if (val === undefined || val === null) return '';
+    const m = String(val).match(/[6-9]/);
+    return m ? m[0] : '';
+  },
+
+  normalizeClassKey(val) {
+    if (!val) return '';
+    let s = (typeof val === 'string' ? val : (val.name || val.className || val.id || '')).toString().trim();
+    s = s.replace(/^(?:lớp|lop|class)\s+/i, '').replace(/^cls_/i, '').trim().toLowerCase();
+    return s;
+  },
+
+  cleanClassName(raw) {
+    if (!raw) return '';
+    let s = (typeof raw === 'string' ? raw : (raw.name || raw.className || raw.id || '')).toString().trim();
+    s = s.replace(/^(?:lớp|lop|class)\s+/i, '').trim();
+    if (/^cls_/i.test(s) && (!raw || typeof raw === 'string' || !raw.name)) {
+      s = s.replace(/^cls_/i, '').toUpperCase();
+    }
+    if (!s || /^(all|none|null|undefined|-+|chưa\s*phân\s*công)$/i.test(s)) return '';
+    return s;
+  },
+
+  formatClassDisplay(nameOrId) {
+    const clean = this.cleanClassName(nameOrId);
+    return clean ? ('Lớp ' + clean) : '';
+  },
+
+  collectClasses(database, gradeFilter = null, includeExtendedSources = true) {
+    const targetDb = database || (typeof window !== 'undefined' && (window.db || window.lmsDb)) || (typeof db !== 'undefined' ? db : null);
+    const classMap = new Map();
+
+    const inferGrade = (raw, cName) => {
+      if (raw && typeof raw === 'object' && raw.grade !== undefined && raw.grade !== null) {
+        const gRaw = this.extractGradeNum(raw.grade);
+        if (gRaw) return gRaw;
+      }
+      return this.extractGradeNum(cName);
+    };
+
+    const pushClass = (raw, explicitGrade = '') => {
+      const cName = this.cleanClassName(raw);
+      if (!cName) return;
+      const key = this.normalizeClassKey(cName);
+      if (!key) return;
+      const rawId = (raw && typeof raw === 'object' && raw.id) ? String(raw.id).trim() : '';
+      const rawName = (raw && typeof raw === 'object' && raw.name) ? String(raw.name).trim() : '';
+      const g = this.extractGradeNum(explicitGrade) || inferGrade(raw, cName);
+      const existing = classMap.get(key);
+      if (!existing) {
+        const aliases = [];
+        [key, this.normalizeClassKey(rawId), this.normalizeClassKey(rawName), rawId.toLowerCase(), rawName.toLowerCase()].forEach(a => {
+          if (a && !aliases.includes(a)) aliases.push(a);
+        });
+        classMap.set(key, {
+          id: cName,
+          name: cName,
+          rawId: rawId || cName,
+          normKey: key,
+          aliases,
+          grade: g,
+          homeroomTeacher: (raw && typeof raw === 'object' && raw.homeroomTeacher) ? raw.homeroomTeacher : 'Chưa phân công'
+        });
+      } else {
+        if (!existing.grade && g) existing.grade = g;
+        [rawId, rawName, cName].forEach(a => {
+          const k1 = this.normalizeClassKey(a);
+          const k2 = String(a || '').trim().toLowerCase();
+          if (k1 && !existing.aliases.includes(k1)) existing.aliases.push(k1);
+          if (k2 && !existing.aliases.includes(k2)) existing.aliases.push(k2);
+        });
+        if ((!existing.homeroomTeacher || existing.homeroomTeacher === 'Chưa phân công') && raw && typeof raw === 'object' && raw.homeroomTeacher) {
+          existing.homeroomTeacher = raw.homeroomTeacher;
+        }
+      }
+    };
+
+    if (targetDb) {
+      try { if (targetDb.getClassesList) targetDb.getClassesList().forEach(c => pushClass(c)); } catch(e) {}
+      try { if (targetDb.getClasses) targetDb.getClasses().forEach(c => pushClass(c)); } catch(e) {}
+      try {
+        if (targetDb.getStudents) {
+          targetDb.getStudents().forEach(s => {
+            if (!s) return;
+            pushClass(s.classId || s.className || s.class, s.grade || '');
+          });
+        }
+      } catch(e) {}
+      try {
+        if (targetDb.getTeachers) {
+          targetDb.getTeachers().forEach(t => {
+            if (!t) return;
+            if (t.isHomeroom) pushClass(t.isHomeroom);
+            if (Array.isArray(t.classes)) t.classes.forEach(c => pushClass(c));
+          });
+        }
+      } catch(e) {}
+      if (includeExtendedSources) {
+        try { if (targetDb.getGradebook) targetDb.getGradebook().forEach(g => g && pushClass(g.classId)); } catch(e) {}
+        try {
+          if (targetDb.getExams) {
+            targetDb.getExams().forEach(ex => {
+              if (!ex) return;
+              if (ex.classId) pushClass(ex.classId, ex.grade ? String(ex.grade) : '');
+              if (Array.isArray(ex.classIds)) ex.classIds.forEach(c => pushClass(c, ex.grade ? String(ex.grade) : ''));
+              if (Array.isArray(ex.targetClasses)) ex.targetClasses.forEach(c => pushClass(c, ex.grade ? String(ex.grade) : ''));
+            });
+          }
+        } catch(e) {}
+        try {
+          if (targetDb.getAssignments) {
+            targetDb.getAssignments().forEach(a => {
+              if (!a) return;
+              if (a.classId) pushClass(a.classId, a.grade ? String(a.grade) : '');
+              if (Array.isArray(a.classIds)) a.classIds.forEach(c => pushClass(c, a.grade ? String(a.grade) : ''));
+              if (Array.isArray(a.targetClasses)) a.targetClasses.forEach(c => pushClass(c, a.grade ? String(a.grade) : ''));
+            });
+          }
+        } catch(e) {}
+      }
+    }
+
+    const sorted = Array.from(classMap.values()).sort((a, b) => {
+      const ga = parseInt(a.grade, 10) || 99;
+      const gb = parseInt(b.grade, 10) || 99;
+      if (ga !== gb) return ga - gb;
+      return a.name.localeCompare(b.name, 'vi', { numeric: true });
+    });
+
+    const gFilter = (gradeFilter !== null && gradeFilter !== undefined && String(gradeFilter).trim() && String(gradeFilter) !== 'all')
+      ? (this.extractGradeNum(gradeFilter) || String(gradeFilter).trim())
+      : '';
+
+    if (gFilter) {
+      return sorted.filter(c => c.grade === gFilter || this.extractGradeNum(c.name) === gFilter);
+    }
+    return sorted;
+  },
+
+  matchesGrade(classObj, gradeVal) {
+    const g = this.extractGradeNum(gradeVal);
+    if (!g || gradeVal === 'all') return true;
+    const cg = this.extractGradeNum((classObj && (classObj.grade || classObj.name || classObj.id)) || '');
+    return cg === g;
+  },
+
+  resolveSelection(allClasses, preferredClassId = '', preferredGrade = '', strictGrade = false) {
+    const list = Array.isArray(allClasses) ? allClasses : [];
+    const prefKey = this.normalizeClassKey(preferredClassId);
+    const prefGradeNum = this.extractGradeNum(preferredGrade);
+
+    if (prefKey) {
+      const match = list.find(c =>
+        c.normKey === prefKey ||
+        this.normalizeClassKey(c.id) === prefKey ||
+        this.normalizeClassKey(c.name) === prefKey ||
+        this.normalizeClassKey(c.rawId) === prefKey ||
+        (Array.isArray(c.aliases) && c.aliases.includes(prefKey))
+      );
+      if (match && (!strictGrade || !prefGradeNum || this.matchesGrade(match, prefGradeNum))) {
+        return {
+          classId: match.id,
+          grade: this.extractGradeNum(match.grade || match.name) || prefGradeNum || '6',
+          classObj: match
+        };
+      }
+    }
+
+    if (prefGradeNum) {
+      const inGrade = list.filter(c => this.matchesGrade(c, prefGradeNum));
+      if (inGrade.length > 0) {
+        return {
+          classId: inGrade[0].id,
+          grade: prefGradeNum,
+          classObj: inGrade[0]
+        };
+      }
+      if (strictGrade) {
+        return { classId: '', grade: prefGradeNum, classObj: null };
+      }
+    }
+
+    if (list.length > 0) {
+      return {
+        classId: list[0].id,
+        grade: this.extractGradeNum(list[0].grade || list[0].name) || prefGradeNum || '6',
+        classObj: list[0]
+      };
+    }
+
+    return { classId: '', grade: prefGradeNum || '6', classObj: null };
+  },
+
+  getStudentsByClass(database, classId, prefGrade = '', knownClasses = null) {
+    const targetDb = database || (typeof window !== 'undefined' && (window.db || window.lmsDb)) || (typeof db !== 'undefined' ? db : null);
+    if (!targetDb || typeof targetDb.getStudents !== 'function') return [];
+    const allStudents = targetDb.getStudents() || [];
+    if (!classId) return [];
+
+    const targetKey = this.normalizeClassKey(classId);
+    const rawKey = String(classId).trim().toLowerCase();
+    if (!targetKey && !rawKey) return [];
+
+    const classes = Array.isArray(knownClasses) ? knownClasses : this.collectClasses(targetDb, null, false);
+    const keysToMatch = new Set([targetKey, rawKey].filter(Boolean));
+    const foundCls = classes.find(c =>
+      c.normKey === targetKey ||
+      this.normalizeClassKey(c.id) === targetKey ||
+      this.normalizeClassKey(c.rawId) === targetKey ||
+      (Array.isArray(c.aliases) && (c.aliases.includes(targetKey) || c.aliases.includes(rawKey)))
+    );
+    if (foundCls && Array.isArray(foundCls.aliases)) {
+      foundCls.aliases.forEach(a => keysToMatch.add(a));
+    }
+
+    return allStudents.filter(s => {
+      if (!s) return false;
+      const candidates = [
+        this.normalizeClassKey(s.classId),
+        this.normalizeClassKey(s.className),
+        this.normalizeClassKey(s.class),
+        String(s.classId || '').trim().toLowerCase(),
+        String(s.className || '').trim().toLowerCase()
+      ].filter(Boolean);
+      return candidates.some(k => keysToMatch.has(k));
+    });
+  }
+};
+
+if (typeof globalThis !== 'undefined') globalThis.LMSClassHelper = LMSClassHelper;
+if (typeof window !== 'undefined') window.LMSClassHelper = LMSClassHelper;
+
 function formatDateVN(dateInput) {
   if (!dateInput) return '---';
   let str = String(dateInput).trim();
@@ -4433,6 +4670,16 @@ class LMSDatabase {
 
   addStudentScore(scoreObj) {
     return this.addOrUpdateGrade ? this.addOrUpdateGrade(scoreObj) : null;
+  }
+
+  /** Trả về danh sách lớp thực tế đã chuẩn hóa (lọc theo khối tùy chọn). */
+  getNormalizedClasses(gradeFilter = null) {
+    return LMSClassHelper.collectClasses(this, gradeFilter, true);
+  }
+
+  /** Trả về danh sách học sinh thực tế thuộc lớp classId (chuẩn hóa ID/tên lớp). */
+  getStudentsByClass(classId) {
+    return LMSClassHelper.getStudentsByClass(this, classId);
   }
 
   updateClass(classObj) {
