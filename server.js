@@ -19,8 +19,8 @@ function getLocalIP() {
 
 const PORT = process.env.PORT || 8080;
 const PUBLIC_DIR = __dirname;
-const UPLOADS_DIR = path.join(PUBLIC_DIR, 'uploads');
-const DATA_DIR = path.join(PUBLIC_DIR, 'data');
+const UPLOADS_DIR = process.env.UPLOADS_DIR ? path.resolve(process.env.UPLOADS_DIR) : path.join(PUBLIC_DIR, 'uploads');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(PUBLIC_DIR, 'data');
 const DB_FILE = path.join(DATA_DIR, 'database.json');
 
 // Ensure storage directories exist
@@ -33,8 +33,14 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 let inMemoryDB = null;
 let isSaving = false;
 let saveScheduled = false;
-let dbVersion = Date.now();
-let lastModified = Date.now();
+let dbVersion = 1;
+let lastModified = 0;
+
+function serverHasCoreData(st) {
+  if (!st || typeof st !== 'object') return false;
+  const keys = ['teachers', 'students', 'classesList', 'classes', 'exams', 'assignments', 'questions', 'uploadedFiles', 'submissions', 'examAttempts', 'teachingTools'];
+  return keys.some(k => Array.isArray(st[k]) && st[k].length > 0);
+}
 
 function sanitizeAndDeduplicate(db) {
   if (!db || typeof db !== 'object') return db;
@@ -180,12 +186,16 @@ function sanitizeAndDeduplicate(db) {
 
 function loadDBFromDisk() {
   try {
+    const seedFile = path.join(PUBLIC_DIR, 'data', 'database.json');
+    if (!fs.existsSync(DB_FILE) && DB_FILE !== seedFile && fs.existsSync(seedFile)) {
+      fs.copyFileSync(seedFile, DB_FILE);
+    }
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       inMemoryDB = JSON.parse(raw);
       inMemoryDB = sanitizeAndDeduplicate(inMemoryDB);
-      dbVersion = (inMemoryDB && inMemoryDB._version) ? inMemoryDB._version : Date.now();
-      lastModified = (inMemoryDB && inMemoryDB._lastModified) ? inMemoryDB._lastModified : Date.now();
+      dbVersion = (inMemoryDB && Number.isFinite(inMemoryDB._version)) ? inMemoryDB._version : 1;
+      lastModified = (inMemoryDB && Number.isFinite(inMemoryDB._lastModified)) ? inMemoryDB._lastModified : 0;
       inMemoryDB._version = dbVersion;
       inMemoryDB._lastModified = lastModified;
       console.log('✅ Central Database loaded into memory and deduplicated. Version:', dbVersion);
@@ -2496,6 +2506,9 @@ const server = http.createServer(async (req, res) => {
       const incomingState = JSON.parse(jsonStr); // Validate JSON
 
       inMemoryDB = sanitizeAndDeduplicate(incomingState);
+      if (serverHasCoreData(inMemoryDB) && inMemoryDB._clearedAt && (!inMemoryDB._lastModified || inMemoryDB._lastModified >= inMemoryDB._clearedAt)) {
+        delete inMemoryDB._clearedAt;
+      }
       dbVersion++;
       lastModified = Date.now();
       inMemoryDB._version = dbVersion;
