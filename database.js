@@ -2247,32 +2247,170 @@ class LMSDatabase {
       const raw = localStorage.getItem(SAFE_BACKUP_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      return (parsed && typeof parsed === 'object') ? parsed : null;
+      if (!parsed || typeof parsed !== 'object') return null;
+      const base = (typeof INITIAL_STATE !== 'undefined') ? JSON.parse(JSON.stringify(INITIAL_STATE)) : {};
+      return { ...base, ...parsed };
     } catch (e) {
       return null;
     }
   }
 
-  _writeSafeBackup(st) {
-    if (typeof localStorage === 'undefined' || !st || typeof st !== 'object') return;
-    if (this._countCoreData(st) <= 0) return;
+  _compactCloneForQuota(obj, maxStrLen = 50000, compactSafe = false, stripStatic = false) {
+    if (!obj || typeof obj !== 'object') return obj;
     try {
-      localStorage.setItem(SAFE_BACKUP_KEY, JSON.stringify(st));
+      const staticTemplateKeys = new Set([
+        'chapters', 'lessons', 'groupPermissions', 'roleGroups',
+        'subjectsList', 'subjects', 'rolesPermissions', 'academicYears', 'semesters', 'grades'
+      ]);
+      const stripDeep = (val) => {
+        if (typeof val === 'string') {
+          return val.length > maxStrLen ? '' : val;
+        }
+        if (Array.isArray(val)) return val.map(stripDeep);
+        if (val && typeof val === 'object') {
+          const out = {};
+          for (const k of Object.keys(val)) {
+            if (stripStatic && val === obj && staticTemplateKeys.has(k)) continue;
+            if (compactSafe && (k === 'dataUrl' || k === 'imageData' || k === 'pdfData' || k === 'fileContent' || k === 'base64' || k === 'attachmentDataUrl')) {
+              out[k] = (typeof val[k] === 'string' && val[k].length <= 4096) ? val[k] : '';
+            } else {
+              out[k] = stripDeep(val[k]);
+            }
+          }
+          return out;
+        }
+        return val;
+      };
+      const cloned = stripDeep(obj);
+      if (compactSafe && Array.isArray(cloned.uploadedFiles)) {
+        cloned.uploadedFiles = cloned.uploadedFiles.map(f => ({
+          id: f.id, name: f.name, type: f.type, subject: f.subject, grade: f.grade,
+          url: f.url || '', uploadedAt: f.uploadedAt || ''
+        }));
+      }
+      return cloned;
     } catch (e) {
-      try {
-        const trimmed = {
-          ...st,
-          uploadedFiles: Array.isArray(st.uploadedFiles)
-            ? st.uploadedFiles.map(f => ({ ...f, dataUrl: (f.dataUrl && f.dataUrl.length > 200000) ? '' : f.dataUrl }))
-            : []
-        };
-        localStorage.setItem(SAFE_BACKUP_KEY, JSON.stringify(trimmed));
-      } catch (err) {}
+      return obj;
     }
+  }
+
+  _writeSafeBackup(st) {
+    if (typeof localStorage === 'undefined' || !st || typeof st !== 'object') return false;
+    if (this._countCoreData(st) <= 0) return false;
+    // Store core-only compact snapshot (no static templates, no >8KB blobs) so SAFE_BACKUP_KEY takes minimal quota
+    try {
+      const compact = this._compactCloneForQuota(st, 8000, true, true);
+      localStorage.setItem(SAFE_BACKUP_KEY, JSON.stringify(compact));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  _openIdb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open('THCS_LMS_IDB_2026', 1);
+        req.onupgradeneeded = (ev) => {
+          try {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains('snapshots')) {
+              db.createObjectStore('snapshots');
+            }
+          } catch (e) {}
+        };
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  }
+
+  async _withIdbStore(mode, fn, fallbackVal = null) {
+    const db = await this._openIdb();
+    if (!db) return fallbackVal;
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        try { if (typeof db.close === 'function') db.close(); } catch (e) {}
+        resolve(val);
+      };
+      try {
+        const tx = db.transaction('snapshots', mode);
+        const store = tx.objectStore('snapshots');
+        const req = fn(store);
+        if (!req) { done(fallbackVal); return; }
+        req.onsuccess = () => done(mode === 'readonly' ? ((req.result && typeof req.result === 'object') ? req.result : null) : true);
+        req.onerror = () => done(fallbackVal);
+        tx.onerror = () => done(fallbackVal);
+      } catch (e) {
+        done(fallbackVal);
+      }
+    });
+  }
+
+  async _saveToIdb(st) {
+    if (!st || typeof st !== 'object' || this._countCoreData(st) <= 0) return false;
+    try {
+      const payload = JSON.parse(JSON.stringify(st));
+      return await this._withIdbStore('readwrite', s => s.put(payload, 'latest'), false);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async _readIdbBackup() {
+    return await this._withIdbStore('readonly', s => s.get('latest'), null);
+  }
+
+  async _clearIdbBackup() {
+    return await this._withIdbStore('readwrite', s => s.delete('latest'), false);
+  }
+
+  _persistLocalState(st, skipIdb = false) {
+    if (!st || typeof st !== 'object') return false;
+    let savedPrimary = false;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(DB_KEY, JSON.stringify(st));
+        savedPrimary = true;
+      } catch (e) {
+        console.warn('LocalStorage save warning, retrying with compacted payloads:', e);
+        try {
+          const trimmed50k = this._compactCloneForQuota(st, 50000, false);
+          localStorage.setItem(DB_KEY, JSON.stringify(trimmed50k));
+          savedPrimary = true;
+        } catch (err2) {
+          try {
+            localStorage.removeItem(SAFE_BACKUP_KEY);
+            const trimmed12k = this._compactCloneForQuota(st, 12000, true);
+            localStorage.setItem(DB_KEY, JSON.stringify(trimmed12k));
+            savedPrimary = true;
+          } catch (err3) {
+            console.error('Final fallback save error:', err3);
+          }
+        }
+      }
+      if (this._countCoreData(st) > 0) {
+        this._writeSafeBackup(st);
+      }
+    }
+    if (!skipIdb) {
+      this._saveToIdb(st);
+    }
+    return savedPrimary;
   }
 
   constructor() {
     this.state = null;
+    this._hasUnsyncedLocalChanges = false;
+    this._syncTimer = null;
+    this._isSaving = false;
     this.init();
     this._lastSyncedVersion = 0;
     this._lastSyncedTime = 0;
@@ -2342,11 +2480,15 @@ class LMSDatabase {
               id: nKey,
               name: rName,
               grade: 'Khối ' + gradeNum,
-              homeroomTeacher: c.homeroomTeacher || 'Chưa phân công'
+              homeroomTeacher: c.homeroomTeacher || 'Chưa phân công',
+              _userCreated: c._userCreated !== false
             });
           });
           remoteState.classesList = Array.from(cMap.values()).sort((a,b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
           remoteState.classes = remoteState.classesList;
+          if (remoteState.classesList.length > 0 && !remoteState._demoClassesCleanedV2) {
+            remoteState._demoClassesCleanedV2 = true;
+          }
 
           // 3. Học sinh: Nhận 100% từ máy chủ
           if (Array.isArray(remoteState.students)) {
@@ -2399,26 +2541,37 @@ class LMSDatabase {
 
           let backupState = null;
           if (localCount === 0 && remoteCount === 0) {
-            const cand = this._readSafeBackup();
-            if (cand && this._countCoreData(cand) > 0) backupState = cand;
+            const lsCand = this._readSafeBackup();
+            const idbCand = await this._readIdbBackup();
+            const lsCnt = lsCand ? this._countCoreData(lsCand) : 0;
+            const idbCnt = idbCand ? this._countCoreData(idbCand) : 0;
+            if (idbCnt > 0 && (idbCnt >= lsCnt || this._getLastEditTime(idbCand) >= this._getLastEditTime(lsCand))) {
+              backupState = idbCand;
+            } else if (lsCnt > 0) {
+              backupState = lsCand;
+            }
           }
 
           const activeLocal = localCount > 0 ? this.state : backupState;
           const activeLocalCount = activeLocal ? this._countCoreData(activeLocal) : 0;
           const activeLocalEditedAt = activeLocal ? this._getLastEditTime(activeLocal) : 0;
+          const hasClearOverride = (remoteClearedAt > 0 && remoteClearedAt > activeLocalEditedAt);
 
-          // Bảo vệ chống mất sạch dữ liệu khi đẩy code GitHub / máy chủ khởi động lại rỗng:
+          // Bảo vệ chống mất sạch dữ liệu khi đẩy code GitHub / máy chủ khởi động lại rỗng HOẶC khi trình duyệt có thay đổi chưa kịp đẩy lên máy chủ:
           // Chỉ chấp nhận xóa trắng từ máy chủ khi thực sự có lệnh XÓA MỚI HƠN (_clearedAt > localEditedAt).
-          if (activeLocalCount > 0 && remoteCount === 0 && !(remoteClearedAt > 0 && remoteClearedAt > activeLocalEditedAt)) {
-            console.warn('🛡️ Server returned empty DB without a newer _clearedAt. Preserving local data (' + activeLocalCount + ' records) & re-syncing to server!');
+          if (activeLocalCount > 0 && !hasClearOverride && (remoteCount === 0 || this._hasUnsyncedLocalChanges)) {
+            const reasonMsg = remoteCount === 0
+              ? 'Server returned empty DB without a newer _clearedAt'
+              : 'Local state has unsynced edits pending push';
+            console.warn('🛡️ ' + reasonMsg + '. Preserving local data (' + activeLocalCount + ' records) & syncing to server!');
+            const syncSavedAt = Math.max(this._getLastEditTime(activeLocal), Date.now());
             this.state = activeLocal;
             this.state._demoClassesCleanedV2 = true;
-            this.state._lastModified = Math.max(this.state._lastModified || 0, Date.now());
+            this.state._lastModified = syncSavedAt;
             delete this.state._clearedAt;
             this.initUserGroupsAndPermissions();
             this._migrateDemoClasses();
-            try { localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch(e) {}
-            this._writeSafeBackup(this.state);
+            this._persistLocalState(this.state);
             try {
               const pushRes = await fetch('/api/db/save', {
                 method: 'POST',
@@ -2431,29 +2584,38 @@ class LMSDatabase {
                   this._lastSyncedVersion = pushData.version;
                   this._lastSyncedTime = pushData.timestamp || Date.now();
                   this.state._version = pushData.version;
-                  this.state._lastModified = pushData.timestamp || Date.now();
-                  try { localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch(e) {}
+                  this.state._lastModified = Math.max(this.state._lastModified || 0, pushData.timestamp || Date.now());
                 }
+                if (!this._saveQueued) {
+                  this._hasUnsyncedLocalChanges = false;
+                }
+                this._persistLocalState(this.state, true);
               }
             } catch(pushErr) {}
-            if (typeof window !== 'undefined' && window.app && !this._recoveredToastShown) {
+            if (remoteCount === 0 && typeof window !== 'undefined' && window.app && !this._recoveredToastShown) {
               this._recoveredToastShown = true;
               try {
                 if (window.app.showToast) window.app.showToast('🔄 Máy chủ vừa khởi động lại — Đã tự động bảo vệ & đồng bộ lại dữ liệu của trường lên máy chủ!');
               } catch(e) {}
             }
+            if (backupState && typeof window !== 'undefined' && window.app) {
+              try { if (window.app.renderSidebar) window.app.renderSidebar(); } catch(e) {}
+              try { if (forceRefresh && typeof window.app.refreshCurrentView === 'function') window.app.refreshCurrentView(); } catch(e) {}
+            }
             return;
           }
 
-          if (remoteCount === 0 && remoteClearedAt > 0 && remoteClearedAt > activeLocalEditedAt) {
+          if (remoteCount === 0 && hasClearOverride) {
             try { if (typeof localStorage !== 'undefined') localStorage.removeItem(SAFE_BACKUP_KEY); } catch(e) {}
+            await this._clearIdbBackup();
+            this._hasUnsyncedLocalChanges = false;
           }
 
           this.state = remoteState;
+          this._hasUnsyncedLocalChanges = false;
           this._migrateDemoClasses();
           this.initUserGroupsAndPermissions();
-          try { localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch(e) {}
-          if (remoteCount > 0) this._writeSafeBackup(this.state);
+          this._persistLocalState(this.state);
 
           if (typeof window !== 'undefined' && window.app) {
             try { if (window.app.initSchoolYearSwitcher) window.app.initSchoolYearSwitcher(); } catch(e) {}
@@ -2492,7 +2654,7 @@ class LMSDatabase {
 
     // 1. Nhịp tim kiểm tra phiên bản máy chủ mỗi 2.5 giây (Cực nhẹ, < 100 bytes)
     this._realtimeTimer = setInterval(async () => {
-      if (this._isSyncing) return;
+      if (this._isSyncing || this._isSaving || this._hasUnsyncedLocalChanges) return;
       try {
         const res = await fetch('/api/db/version?t=' + Date.now(), { cache: 'no-store' });
         if (res.ok) {
@@ -2507,7 +2669,7 @@ class LMSDatabase {
 
     // 2. Tự động kiểm tra ngay khi người dùng chuyển qua lại giữa các cửa sổ trình duyệt (Edge <-> Chrome <-> Cốc Cốc)
     window.addEventListener('focus', async () => {
-      if (this._isSyncing) return;
+      if (this._isSyncing || this._isSaving || this._hasUnsyncedLocalChanges) return;
       try {
         const res = await fetch('/api/db/version?t=' + Date.now(), { cache: 'no-store' });
         if (res.ok) {
@@ -2525,13 +2687,39 @@ class LMSDatabase {
       if (typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannel('thcs_lms_channel');
         bc.onmessage = async (msg) => {
-          if (msg && msg.data && (msg.data.type === 'DATA_CHANGED' || msg.data.type === 'DATA_CLEARED')) {
+          if (!msg || !msg.data) return;
+          if (msg.data.type === 'DATA_CHANGED' && (this._isSaving || this._hasUnsyncedLocalChanges)) return;
+          if (msg.data.type === 'DATA_CHANGED' || msg.data.type === 'DATA_CLEARED') {
             console.log('⚡ Nhận tín hiệu thay đổi dữ liệu từ tab khác trong cùng trình duyệt...');
             await this.syncFromServer(true);
           }
         };
       }
     } catch(e) {}
+
+    // 4. Đẩy ngay thay đổi còn chờ nếu người dùng F5 / đóng tab đột ngột
+    if (!this._unloadFlushBound) {
+      this._unloadFlushBound = true;
+      const flushUnsyncedOnLeave = () => {
+        if (!this.state || (!this._hasUnsyncedLocalChanges && !this._syncTimer)) return;
+        if (this._syncTimer) {
+          clearTimeout(this._syncTimer);
+          this._syncTimer = null;
+        }
+        try { this._persistLocalState(this.state, true); } catch (e) {}
+        try {
+          const payload = JSON.stringify(this.state);
+          fetch('/api/db/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: payload.length <= 60000
+          }).catch(() => {});
+        } catch (e) {}
+      };
+      window.addEventListener('pagehide', flushUnsyncedOnLeave);
+      window.addEventListener('beforeunload', flushUnsyncedOnLeave);
+    }
   }
 
   async uploadFile(file) {
@@ -3336,36 +3524,18 @@ class LMSDatabase {
   }
 
   save(immediate = false) {
+    this._hasUnsyncedLocalChanges = true;
     if (this.state && typeof this.state === 'object') {
       this.state._lastModified = Date.now();
       if (this._countCoreData(this.state) > 0 && (!this.state._clearedAt || this.state._lastModified >= this.state._clearedAt)) {
         delete this.state._clearedAt;
       }
     }
-    try {
-      localStorage.setItem(DB_KEY, JSON.stringify(this.state));
-      this._writeSafeBackup(this.state);
-    } catch (e) {
-      console.warn('LocalStorage save warning:', e);
-      try {
-        // Fallback: If quota exceeded, retain file metadata while trimming oversized binary dataUrl
-        if (this.state && Array.isArray(this.state.uploadedFiles)) {
-          const trimmedState = {
-            ...this.state,
-            uploadedFiles: this.state.uploadedFiles.map(f => ({
-              ...f,
-              dataUrl: (f.dataUrl && f.dataUrl.length > 500000) ? '' : f.dataUrl
-            }))
-          };
-          localStorage.setItem(DB_KEY, JSON.stringify(trimmedState));
-        }
-      } catch (err) {
-        console.error('Final fallback save error:', err);
-      }
-    }
+    this._persistLocalState(this.state);
 
     // Asynchronously debounced sync to Central Server (Real-time 150ms)
     const doServerSave = async () => {
+      this._syncTimer = null;
       if (typeof fetch === 'undefined' || !this.state) return;
       if (this._isSaving) {
         this._saveQueued = true;
@@ -3379,6 +3549,7 @@ class LMSDatabase {
         try {
           do {
             this._saveQueued = false;
+            const saveStartedModified = this.state ? (this.state._lastModified || 0) : 0;
             const res = await fetch('/api/db/save', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -3386,12 +3557,15 @@ class LMSDatabase {
             });
             if (res.ok) {
               const data = await res.json();
+              if (!this._saveQueued && (!this.state || (this.state._lastModified || 0) <= saveStartedModified)) {
+                this._hasUnsyncedLocalChanges = false;
+              }
               if (data && data.version) {
                 this._lastSyncedVersion = data.version;
                 this._lastSyncedTime = data.timestamp || Date.now();
                 if (this.state) {
                   this.state._version = data.version;
-                  this.state._lastModified = data.timestamp || Date.now();
+                  this.state._lastModified = Math.max(this.state._lastModified || 0, data.timestamp || Date.now());
                 }
               }
             } else {
@@ -3442,11 +3616,13 @@ class LMSDatabase {
     this.state.attendance = [];
     this.state._clearedAt = Date.now();
     this.state._lastModified = Date.now();
+    this._hasUnsyncedLocalChanges = false;
 
     try {
       localStorage.setItem(DB_KEY, JSON.stringify(this.state));
       localStorage.removeItem(SAFE_BACKUP_KEY);
     } catch (e) {}
+    try { await this._clearIdbBackup(); } catch (e) {}
 
     if (typeof fetch !== 'undefined') {
       try {
@@ -3491,15 +3667,19 @@ class LMSDatabase {
       const parsed = typeof jsonData === 'string' ? JSON.parse(jsonData) : jsonData;
       if (parsed && typeof parsed === 'object' && (parsed.schoolInfo || parsed.classesList || parsed.students || parsed.teachers)) {
         parsed._restoredAt = Date.now();
+        parsed._lastModified = Date.now();
         parsed.updatedAt = new Date().toISOString();
         this.state = parsed;
-        try { localStorage.setItem(DB_KEY, JSON.stringify(this.state)); } catch(e) {}
+        this._hasUnsyncedLocalChanges = true;
+        this._persistLocalState(this.state);
         // Cưỡng bức đồng bộ ngay lập tức lên Central Server mà không bị debounce hoặc hủy
         if (typeof fetch !== 'undefined') {
           fetch('/api/db/save', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(this.state),
+            }).then(res => {
+              if (res && res.ok) this._hasUnsyncedLocalChanges = false;
             }).catch(() => {});
         }
         return true;
@@ -3635,11 +3815,11 @@ class LMSDatabase {
 
     const classIdxInClasses = this.state.classes.findIndex(c => (c.id || '').toUpperCase() === name.toUpperCase() || (c.name || '').toUpperCase() === name.toUpperCase());
     if (classIdxInClasses !== -1) {
-      this.state.classes[classIdxInClasses] = { id: name, name, grade: parseInt(grade) || 6, room: cls.room || 'Phòng học', homeroomTeacherId: null };
+      this.state.classes[classIdxInClasses] = { id: name, name, grade: parseInt(grade) || 6, room: cls.room || 'Phòng học', homeroomTeacherId: null, _userCreated: true };
     } else {
-      this.state.classes.push({ id: name, name, grade: parseInt(grade) || 6, room: cls.room || 'Phòng học', homeroomTeacherId: null });
+      this.state.classes.push({ id: name, name, grade: parseInt(grade) || 6, room: cls.room || 'Phòng học', homeroomTeacherId: null, _userCreated: true });
     }
-    this.save();
+    this.save(true);
     return newCls;
   }
 
@@ -3652,7 +3832,7 @@ class LMSDatabase {
         this.state.classes = this.state.classes.filter(c => c.id !== classId && c.name !== classId && c.id !== targetName && c.name !== targetName);
       }
     }
-    this.save();
+    this.save(true);
   }
 
   deleteClassesBatch(classIds) {
@@ -3670,7 +3850,7 @@ class LMSDatabase {
         this.state.classes = this.state.classes.filter(c => !set.has(String(c.id)) && !set.has(String(c.name)) && !namesToDelete.has(String(c.id)) && !namesToDelete.has(String(c.name)));
       }
     }
-    this.save();
+    this.save(true);
   }
 
   getSubjects() {
@@ -4029,7 +4209,7 @@ class LMSDatabase {
   addAssignment(assignment) {
     if (!this.state.assignments) this.state.assignments = [];
     this.state.assignments.push(assignment);
-    this.save();
+    this.save(true);
   }
   updateAssignment(id, updatedData) {
     if (!this.state.assignments) this.state.assignments = [];
@@ -4047,7 +4227,7 @@ class LMSDatabase {
     } else if (data) {
       this.state.assignments.unshift({ ...data, id: realId || ('asm_' + Date.now()) });
     }
-    this.save();
+    this.save(true);
   }
 
   getSubmissions() { return this.state.submissions || []; }
@@ -4087,7 +4267,7 @@ class LMSDatabase {
     } else {
       this.state.exams.unshift(exam);
     }
-    this.save();
+    this.save(true);
   }
   updateExam(id, updatedData) {
     if (!this.state.exams) this.state.exams = [];
@@ -4102,11 +4282,11 @@ class LMSDatabase {
     const idx = this.state.exams.findIndex(e => String(e.id) === String(realId));
     if (idx !== -1) {
       this.state.exams[idx] = { ...this.state.exams[idx], ...data };
-      this.save();
+      this.save(true);
       return true;
     } else if (data) {
       this.state.exams.unshift({ ...data, id: realId || ('exam_' + Date.now()) });
-      this.save();
+      this.save(true);
       return true;
     }
     return false;
@@ -4130,7 +4310,7 @@ class LMSDatabase {
     if (this.state.examAttempts) {
       this.state.examAttempts = this.state.examAttempts.filter(a => String(a.examId || '') !== sId && String(a.assignmentId || '') !== sId);
     }
-    this.save();
+    this.save(true);
   }
 
   deleteExam(id) {
@@ -4145,7 +4325,7 @@ class LMSDatabase {
     if (this.state.examAttempts) {
       this.state.examAttempts = this.state.examAttempts.filter(a => String(a.examId || '') !== sId && String(a.assignmentId || '') !== sId);
     }
-    this.save();
+    this.save(true);
   }
 
   deleteExamAttempt(examId, studentId) {

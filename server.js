@@ -68,13 +68,15 @@ function sanitizeAndDeduplicate(db) {
           id: nKey,
           name: rawName,
           grade: 'Khối ' + gradeNum,
-          homeroomTeacher: homeroom || 'Chưa phân công'
+          homeroomTeacher: homeroom || 'Chưa phân công',
+          _userCreated: c._userCreated !== false
         });
       } else {
         const ex = cMap.get(nKey);
         if ((!ex.homeroomTeacher || ex.homeroomTeacher === 'Chưa phân công') && homeroom) {
           ex.homeroomTeacher = homeroom;
         }
+        if (c._userCreated !== false) ex._userCreated = true;
       }
     });
     const sorted = Array.from(cMap.values()).sort((a,b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
@@ -83,7 +85,8 @@ function sanitizeAndDeduplicate(db) {
       id: c.name,
       name: c.name,
       grade: parseInt(String(c.grade).replace(/\D/g, '')) || 6,
-      homeroomTeacher: c.homeroomTeacher || 'Chưa phân công'
+      homeroomTeacher: c.homeroomTeacher || 'Chưa phân công',
+      _userCreated: c._userCreated !== false
     }));
   }
 
@@ -2692,5 +2695,8 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(` Memory:  In-Memory Engine with Async Debounced Flush`);
   console.log(` Storage: ${UPLOADS_DIR}`);
   console.log(` Data:    ${DB_FILE}`);
+  if (process.env.RENDER && !process.env.DATA_DIR) {
+    console.warn(' ⚠️  WARNING: Running on Render without DATA_DIR Persistent Disk! Set DATA_DIR=/var/data/thcs-lms to keep server data across deploys/sleeps.');
+  }
   console.log(`====================================================`);
 });
