@@ -17396,7 +17396,7 @@ render_ai_geometry(dom) {
       const timeStr = new Date().toLocaleString('vi-VN');
       ctx.fillText(`👤 ${studentName || 'Học sinh'} | ⏰ ${timeStr} | 🏫 THCS AMA TRANG LƠNG`, 8, 250);
 
-      return capCanvas.toDataURL('image/jpeg', 0.85);
+      return capCanvas.toDataURL('image/jpeg', 0.6);
     } catch(e) {
       console.warn('Cannot capture snapshot:', e);
       return null;

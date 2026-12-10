@@ -1047,7 +1047,7 @@
             ctx.strokeStyle = '#ef4444';
             ctx.lineWidth = 6;
             ctx.strokeRect(3, 3, width - 6, height - 6);
-            return canvas.toDataURL('image/jpeg', 0.85);
+            return canvas.toDataURL('image/jpeg', 0.6);
         }
 
         // =========================================================================
@@ -1434,7 +1434,7 @@
             ctx.strokeStyle = '#ef4444';
             ctx.lineWidth = 5;
             ctx.strokeRect(3, 3, width - 6, height - 6);
-            return canvas.toDataURL('image/jpeg', 0.85);
+            return canvas.toDataURL('image/jpeg', 0.6);
         } catch (error) { return null; }
     };
 

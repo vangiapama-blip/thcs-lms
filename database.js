@@ -4822,14 +4822,22 @@ class LMSDatabase {
   /** Ghi nhật ký vi phạm trong phiên thi (kèm ảnh chụp bằng chứng snapshot) */
   addExamViolationLog(examId, studentId, violationType, timestamp, snapshot = null) {
     if (!this.state.examViolationLogs) this.state.examViolationLogs = [];
+    const role = this._getCurrentClientRole();
     this.state.examViolationLogs.push({
       id: `viol_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
       examId,
       studentId,
       type: violationType,
-      snapshot: snapshot || null,
+      snapshot: (role === 'student') ? null : (snapshot || null),
       timestamp: timestamp || new Date().toISOString()
     });
+    if (this.state.examViolationLogs.length > 200) {
+      this.state.examViolationLogs = this.state.examViolationLogs.slice(-200);
+    }
+    if (role === 'student') {
+      this._persistLocalState(this.state);
+      return;
+    }
     this.save();
   }
 

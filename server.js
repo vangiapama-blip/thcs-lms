@@ -1430,12 +1430,14 @@ function sendJson(res, statusCode, obj) {
 }
 
 const server = http.createServer(async (req, res) => {
+  if (req && typeof req.on === 'function') req.on('error', () => {});
+  if (res && typeof res.on === 'function') res.on('error', () => {});
   const urlParts = req.url.split('?');
   const reqPath = urlParts[0];
 
   // Enable CORS
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-file-name');
 
   if (req.method === 'OPTIONS') {
@@ -1445,13 +1447,17 @@ const server = http.createServer(async (req, res) => {
   }
 
   // =========================================================================
-  // 🩺 RENDER CLOUD HEALTHCHECK
+  // 🩺 RENDER CLOUD HEALTHCHECK (UptimeRobot GET & HEAD)
   // =========================================================================
   if (reqPath === '/health' || reqPath === '/api/health' || reqPath === '/ping') {
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
     });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
     res.end(JSON.stringify({ status: 'ok', version: dbVersion, uptime: process.uptime(), timestamp: Date.now() }));
     return;
   }
@@ -2966,6 +2972,17 @@ const server = http.createServer(async (req, res) => {
       : (hasVersionQuery || (ext !== '.js' && ext !== '.html'))
         ? 'public, max-age=86400'
         : 'public, max-age=300, stale-while-revalidate=60';
+
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': stats.size,
+        'Cache-Control': cacheHeader,
+        'Access-Control-Allow-Origin': '*'
+      });
+      res.end();
+      return;
+    }
 
     if (!isUploadAsset && stats.size <= STATIC_CACHE_MAX_FILE_BYTES) {
       try {
