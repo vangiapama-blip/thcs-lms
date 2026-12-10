@@ -2422,10 +2422,50 @@ class LMSDatabase {
     }
   }
 
+  _getCurrentClientRole() {
+    if (typeof window !== 'undefined' && window.app) {
+      return window.app.authenticatedUserRole || window.app.currentRole || '';
+    }
+    return '';
+  }
+
+  _isStudentTakingExam() {
+    return !!(typeof window !== 'undefined' && window.app && (
+      window.app.isProctoringActive ||
+      window.app._examSessionActive ||
+      window.app._activeStudentProctorClient
+    ));
+  }
+
+  async syncIfVersionChanged() {
+    if (typeof fetch === 'undefined') return;
+    if (this._isSyncing || this._isSaving || this._isStudentTakingExam()) return;
+    if (!this._lastSyncedVersion || this._countCoreData(this.state) === 0) {
+      return this.syncFromServer();
+    }
+    const role = this._getCurrentClientRole();
+    const cooldown = (role === 'student' || role === 'parent') ? 15000 : 6000;
+    if (this._lastVersionCheckAt && (Date.now() - this._lastVersionCheckAt < cooldown)) {
+      return;
+    }
+    this._lastVersionCheckAt = Date.now();
+    try {
+      const res = await fetch('/api/db/version?t=' + Date.now(), { cache: 'no-store' });
+      if (res && res.ok) {
+        const info = await res.json();
+        if (info && info.version && info.version !== this._lastSyncedVersion) {
+          await this.syncFromServer(true);
+        }
+      }
+    } catch (e) {}
+  }
+
   async syncFromServer(forceRefresh = false) {
     if (typeof fetch === 'undefined') return;
     if (this._isSyncing || this._isSaving) return;
+    if (!forceRefresh && this._isStudentTakingExam()) return;
     this._isSyncing = true;
+    this._lastVersionCheckAt = Date.now();
     try {
       // 1. Kiểm tra trạng thái nạp dữ liệu gần nhất: ưu tiên bảo vệ dữ liệu vừa import / phục hồi
       const isRecentlyModified = (this.state && this.state._importedAt && (Date.now() - this.state._importedAt < 60000)) ||
@@ -2437,7 +2477,14 @@ class LMSDatabase {
         }
         return;
       }
-      const res = await fetch('/api/db/state?t=' + Date.now(), { cache: 'no-store' });
+      const fetchHeaders = {};
+      if (!forceRefresh && this._lastSyncedVersion && this._lastSyncedTime && this._countCoreData(this.state) > 0 && !this._hasUnsyncedLocalChanges) {
+        fetchHeaders['If-None-Match'] = `W/"db-v${this._lastSyncedVersion}-${this._lastSyncedTime}"`;
+      }
+      const res = await fetch('/api/db/state?t=' + Date.now(), { cache: 'no-store', headers: fetchHeaders });
+      if (res && res.status === 304) {
+        return;
+      }
       if (res.ok) {
         const remoteState = await res.json();
         if (remoteState && typeof remoteState === 'object') {
@@ -2653,27 +2700,58 @@ class LMSDatabase {
   // =========================================================================
   startRealtimeSync() {
     if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
-    if (this._realtimeTimer) clearInterval(this._realtimeTimer);
+    if (this._realtimeTimer) {
+      clearInterval(this._realtimeTimer);
+      clearTimeout(this._realtimeTimer);
+      this._realtimeTimer = null;
+    }
 
-    // 1. Nhịp tim kiểm tra phiên bản máy chủ mỗi 2.5 giây (Cực nhẹ, < 100 bytes)
-    this._realtimeTimer = setInterval(async () => {
-      if (this._isSyncing || this._isSaving || this._hasUnsyncedLocalChanges) return;
-      try {
-        const res = await fetch('/api/db/version?t=' + Date.now(), { cache: 'no-store' });
-        if (res.ok) {
-          const info = await res.json();
-          if (info && info.version && this._lastSyncedVersion && info.version > this._lastSyncedVersion) {
-            console.log('🔄 Phát hiện thay đổi dữ liệu trên máy chủ (v' + info.version + ' > v' + this._lastSyncedVersion + '). Tự động đồng bộ...');
-            await this.syncFromServer(true);
+    // 1. Nhịp tim kiểm tra phiên bản thích ứng theo vai trò + random jitter (chống 2000 máy hỏi dồn 1 giây)
+    const getPollDelay = () => {
+      if (typeof document !== 'undefined' && document.hidden) return 15000;
+      if (this._isStudentTakingExam()) return 45000;
+      const role = this._getCurrentClientRole();
+      if (role === 'student' || role === 'parent') {
+        return 20000 + Math.floor(Math.random() * 10000);
+      }
+      if (!role) {
+        return 12000 + Math.floor(Math.random() * 6000);
+      }
+      return 4500 + Math.floor(Math.random() * 1500);
+    };
+
+    const scheduleNextPoll = () => {
+      if (this._realtimeTimer) clearTimeout(this._realtimeTimer);
+      this._realtimeTimer = setTimeout(async () => {
+        try {
+          const isHidden = typeof document !== 'undefined' && document.hidden;
+          if (!isHidden && !this._isStudentTakingExam() && !this._isSyncing && !this._isSaving && !this._hasUnsyncedLocalChanges) {
+            this._lastVersionCheckAt = Date.now();
+            const res = await fetch('/api/db/version?t=' + Date.now(), { cache: 'no-store' });
+            if (res.ok) {
+              const info = await res.json();
+              if (info && info.version && this._lastSyncedVersion && info.version > this._lastSyncedVersion) {
+                console.log('🔄 Phát hiện thay đổi dữ liệu trên máy chủ (v' + info.version + ' > v' + this._lastSyncedVersion + '). Tự động đồng bộ...');
+                await this.syncFromServer(true);
+              }
+            }
           }
-        }
-      } catch (e) {}
-    }, 2500);
+        } catch (e) {}
+        scheduleNextPoll();
+      }, getPollDelay());
+      if (this._realtimeTimer && this._realtimeTimer.unref) this._realtimeTimer.unref();
+    };
+    scheduleNextPoll();
 
     // 2. Tự động kiểm tra ngay khi người dùng chuyển qua lại giữa các cửa sổ trình duyệt (Edge <-> Chrome <-> Cốc Cốc)
     window.addEventListener('focus', async () => {
-      if (this._isSyncing || this._isSaving || this._hasUnsyncedLocalChanges) return;
+      if (this._isSyncing || this._isSaving || this._hasUnsyncedLocalChanges || this._isStudentTakingExam()) return;
+      const role = this._getCurrentClientRole();
+      if ((role === 'student' || role === 'parent') && this._lastVersionCheckAt && (Date.now() - this._lastVersionCheckAt < 15000)) {
+        return;
+      }
       try {
+        this._lastVersionCheckAt = Date.now();
         const res = await fetch('/api/db/version?t=' + Date.now(), { cache: 'no-store' });
         if (res.ok) {
           const info = await res.json();
@@ -3191,7 +3269,11 @@ class LMSDatabase {
       }
       return t;
     });
-    if (changed) this.save();
+    if (changed) {
+      const role = this._getCurrentClientRole();
+      if (role === 'admin' || role === 'teacher') this.save();
+      else this._persistLocalState(this.state);
+    }
   }
 
   _migrateDefaultExams() {
@@ -3373,7 +3455,11 @@ class LMSDatabase {
       }
       return s;
     });
-    if (changed) this.save();
+    if (changed) {
+      const role = this._getCurrentClientRole();
+      if (role === 'admin' || role === 'teacher') this.save();
+      else this._persistLocalState(this.state);
+    }
   }
 
   getVisitCount() {
@@ -4348,12 +4434,35 @@ class LMSDatabase {
   }
 
   getSubmissions() { return this.state.submissions || []; }
-  addSubmission(submission) {
+  addSubmission(submission, skipSave = false) {
+    if (!this.state.submissions) this.state.submissions = [];
     const idx = this.state.submissions.findIndex(s => s.assignmentId === submission.assignmentId && s.studentId === submission.studentId);
     if (idx !== -1) {
       this.state.submissions[idx] = { ...this.state.submissions[idx], ...submission };
     } else {
       this.state.submissions.push(submission);
+    }
+    if (skipSave) return;
+    if (this._getCurrentClientRole() === 'student' && typeof fetch !== 'undefined') {
+      this._persistLocalState(this.state);
+      fetch('/api/db/submit-assignment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ submission })
+      }).then(async (res) => {
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && data.version) {
+            this._lastSyncedVersion = Math.max(this._lastSyncedVersion || 0, data.version);
+            this._lastSyncedTime = data.timestamp || Date.now();
+            if (this.state) this.state._version = this._lastSyncedVersion;
+          }
+          this._hasUnsyncedLocalChanges = false;
+        } else if (res && (res.status === 404 || res.status === 405)) {
+          this.save();
+        }
+      }).catch(() => { this.save(); });
+      return;
     }
     this.save();
   }
@@ -4410,9 +4519,66 @@ class LMSDatabase {
   }
 
   getExamAttempts() { return this.state.examAttempts || []; }
-  addExamAttempt(attempt) {
-    this.state.examAttempts.push(attempt);
-    this.save();
+  async submitStudentExamAttempt(attempt, gradebookUpdate = null) {
+    if (!this.state) this.state = {};
+    if (!Array.isArray(this.state.examAttempts)) this.state.examAttempts = [];
+    if (attempt && typeof attempt === 'object') {
+      const aid = attempt.id ? String(attempt.id) : '';
+      const idx = aid ? this.state.examAttempts.findIndex(a => a && String(a.id) === aid) : -1;
+      if (idx !== -1) this.state.examAttempts[idx] = { ...this.state.examAttempts[idx], ...attempt };
+      else this.state.examAttempts.push(attempt);
+    }
+    if (gradebookUpdate && gradebookUpdate.studentId && gradebookUpdate.subjectId) {
+      this.saveGradebookScore(
+        gradebookUpdate.studentId,
+        gradebookUpdate.classId,
+        gradebookUpdate.subjectId,
+        gradebookUpdate.scoreType,
+        gradebookUpdate.scoreValue,
+        gradebookUpdate.examTitle || '',
+        true
+      );
+    }
+    this._persistLocalState(this.state);
+
+    if (typeof fetch !== 'undefined') {
+      try {
+        const res = await fetch('/api/db/submit-exam', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attempt, gradebookUpdate })
+        });
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && data.version) {
+            this._lastSyncedVersion = Math.max(this._lastSyncedVersion || 0, data.version);
+            this._lastSyncedTime = data.timestamp || Date.now();
+            this.state._version = this._lastSyncedVersion;
+            this.state._lastModified = Math.max(this.state._lastModified || 0, this._lastSyncedTime);
+          }
+          this._hasUnsyncedLocalChanges = false;
+          this._persistLocalState(this.state);
+          return true;
+        }
+        if (res && (res.status === 404 || res.status === 405)) {
+          return await this.save(true);
+        }
+      } catch (e) {}
+    }
+    return await this.save(true);
+  }
+
+  addExamAttempt(attempt, skipSave = false) {
+    if (!this.state.examAttempts) this.state.examAttempts = [];
+    const aid = attempt && attempt.id ? String(attempt.id) : '';
+    const idx = aid ? this.state.examAttempts.findIndex(a => a && String(a.id) === aid) : -1;
+    if (idx !== -1) this.state.examAttempts[idx] = { ...this.state.examAttempts[idx], ...attempt };
+    else this.state.examAttempts.push(attempt);
+    if (skipSave) return;
+    if (this._getCurrentClientRole() === 'student') {
+      return this.submitStudentExamAttempt(attempt, null);
+    }
+    return this.save();
   }
   
   deleteAssignment(id) {
@@ -4685,11 +4851,19 @@ class LMSDatabase {
 
     const students = this.getStudents ? this.getStudents() : [];
     const subjects = this.getSubjects ? this.getSubjects() : [];
-    let updated = false;
+    const byStuSub = new Map();
+    this.state.gradebook.forEach(g => {
+      if (!g) return;
+      byStuSub.set(`${g.studentId}::${g.subjectId}`, g);
+    });
 
+    let updated = false;
     students.forEach(st => {
       subjects.forEach(sub => {
-        let rec = this.state.gradebook.find(g => g.studentId === st.id && (g.subjectId === sub.id || g.subjectId.includes(sub.id) || sub.id.includes(g.subjectId)));
+        let rec = byStuSub.get(`${st.id}::${sub.id}`);
+        if (!rec) {
+          rec = this.state.gradebook.find(g => g && g.studentId === st.id && (g.subjectId.includes(sub.id) || sub.id.includes(g.subjectId)));
+        }
         if (!rec) {
           rec = {
             id: 'gb_' + st.id + '_' + sub.id,
@@ -4702,25 +4876,27 @@ class LMSDatabase {
             updatedAt: new Date().toISOString()
           };
           this.state.gradebook.push(rec);
+          byStuSub.set(`${st.id}::${sub.id}`, rec);
           updated = true;
         } else {
-          // Always sync student name & class from Student Management
           if (st.name && rec.studentName !== st.name) { rec.studentName = st.name; updated = true; }
           if (st.classId && rec.classId !== st.classId) { rec.classId = st.classId; updated = true; }
         }
       });
     });
 
-    if (updated && this.save) {
-      this.save();
+    if (updated) {
+      this._persistLocalState(this.state);
     }
 
     return this.state.gradebook;
   }
 
-  saveGradebookScore(studentId, classId, subjectId, scoreType, scoreValue, examTitle = '') {
-    const gradebook = this.getGradebook();
-    let record = gradebook.find(r => r.studentId === studentId && r.subjectId === subjectId);
+  saveGradebookScore(studentId, classId, subjectId, scoreType, scoreValue, examTitle = '', skipSave = false) {
+    if (!this.state) this.state = {};
+    if (!Array.isArray(this.state.gradebook)) this.state.gradebook = [];
+    const gradebook = this.state.gradebook;
+    let record = gradebook.find(r => r && r.studentId === studentId && r.subjectId === subjectId);
     
     if (!record) {
       const student = (this.getStudents ? this.getStudents() : []).find(s => s.id === studentId);
@@ -4787,7 +4963,8 @@ class LMSDatabase {
     }
 
     record.updatedAt = new Date().toISOString();
-    if (this.save) this.save();
+    if (!skipSave && this.save) this.save();
+    else this._persistLocalState(this.state);
     return record;
   }
 

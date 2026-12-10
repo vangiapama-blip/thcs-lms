@@ -956,8 +956,9 @@ class LMSApp {
   }
 
   switchView(view, pushHistory = true, subState = null) {
-    if (typeof db !== 'undefined' && db && db.syncFromServer) {
-      db.syncFromServer();
+    if (typeof db !== 'undefined' && db) {
+      if (typeof db.syncIfVersionChanged === 'function') db.syncIfVersionChanged();
+      else if (db.syncFromServer) db.syncFromServer();
     }
     if (!this.isMenuAllowedForRole(view)) {
       const defaultView = { admin: 'info', teacher: 'lessons', student: 'study', parent: 'parent_grades' };
@@ -20057,54 +20058,63 @@ render_ai_geometry(dom) {
 
       const isTrial = (exam.mode === 'thi_thu' || exam.examMode === 'practice');
       const targetCol = exam.targetGradeColumn || 'TX1';
+      const studentObj = (db.getStudents ? db.getStudents() : []).find(s => s.id === this._examStudentId) || {};
+      const studentClass = studentObj.classId || (exam.classIds && exam.classIds[0]) || exam.classId || '6A';
+      const uniqueAttSuffix = this._examStudentId ? String(this._examStudentId).replace(/[^a-zA-Z0-9_-]/g, '') : Math.random().toString(36).slice(2, 7);
+      const attemptPayload = {
+        id: `att_${Date.now()}_${uniqueAttSuffix}_${Math.random().toString(36).slice(2, 5)}`,
+        examId: exam.id || this._examSessionId,
+        studentId: this._examStudentId,
+        answers,
+        score,
+        correctCount: earnedPoints,
+        totalCount: examQs.length,
+        violationCount: this._examViolationCount || 0,
+        isTrial,
+        hasPendingEssay,
+        tlnResults: window._tlnResults || {},
+        submitTime: new Date().toISOString(),
+        startTime: this._examStartTime || new Date().toISOString()
+      };
+      const gbUpdate = (!isTrial && db.saveGradebookScore) ? {
+        studentId: this._examStudentId,
+        studentName: studentObj.name || studentObj.fullName || '',
+        classId: studentClass,
+        subjectId: exam.subjectId || 'sub_toan',
+        scoreType: targetCol,
+        scoreValue: score,
+        examTitle: exam.title
+      } : null;
 
-      // Save attempt
-      if (db.addExamAttempt) {
-        db.addExamAttempt({
-          id: `att_${Date.now()}`,
-          examId: exam.id || this._examSessionId,
-          studentId: this._examStudentId,
-          answers,
-          score,
-          correctCount: earnedPoints,
-          totalCount: examQs.length,
-          violationCount: this._examViolationCount || 0,
-          isTrial,
-          hasPendingEssay,
-          tlnResults: window._tlnResults || {},
-          submitTime: new Date().toISOString(),
-          startTime: this._examStartTime || new Date().toISOString()
-        });
+      // Save attempt + optional gradebook in ONE lightweight endpoint request when available
+      if (typeof db.submitStudentExamAttempt === 'function') {
+        db.submitStudentExamAttempt(attemptPayload, gbUpdate);
         window._tlnResults = {};
+      } else {
+        if (db.addExamAttempt) {
+          db.addExamAttempt(attemptPayload);
+          window._tlnResults = {};
+        }
+        if (gbUpdate && db.saveGradebookScore) {
+          db.saveGradebookScore(
+            gbUpdate.studentId,
+            gbUpdate.classId,
+            gbUpdate.subjectId,
+            gbUpdate.scoreType,
+            gbUpdate.scoreValue,
+            gbUpdate.examTitle
+          );
+        }
       }
 
-      // Auto update Gradebook if Thi Thật
+      // Auto update Gradebook notice if Thi Thật
       let gradebookNotice = '';
       if (!isTrial && db.saveGradebookScore) {
-        const studentObj = (db.getStudents ? db.getStudents() : []).find(s => s.id === this._examStudentId) || {};
         if (!hasPendingEssay) {
-          // Không có tự luận: đẩy điểm ngay
-          db.saveGradebookScore(
-            this._examStudentId,
-            studentObj.classId || (exam.classIds && exam.classIds[0]) || exam.classId || '6A',
-            exam.subjectId || 'sub_toan',
-            targetCol,
-            score,
-            exam.title
-          );
           gradebookNotice = `<div style="background:#dcfce7; color:#15803d; border:1px solid #86efac; border-radius:10px; padding:0.65rem 0.8rem; font-weight:700; font-size:0.85rem; margin-bottom:1.2rem;">
             ✅ <strong>THI THẬT</strong> — Đã tự động ghi <strong>${score} điểm</strong> vào cột <strong>${targetCol}</strong> trong Bảng Điểm GDPT 2018!
           </div>`;
         } else {
-          // Có câu tự luận: đẩy điểm phần tự động, đánh dấu chờ GV chấm tự luận
-          db.saveGradebookScore(
-            this._examStudentId,
-            studentObj.classId || (exam.classIds && exam.classIds[0]) || exam.classId || '6A',
-            exam.subjectId || 'sub_toan',
-            targetCol,
-            score,
-            exam.title
-          );
           gradebookNotice = `<div style="background:#fef9c3; color:#854d0e; border:1px solid #fde047; border-radius:10px; padding:0.65rem 0.8rem; font-size:0.85rem; margin-bottom:1.2rem;">
             ⏳ <strong>THI THẬT</strong> — Đã ghi tạm <strong>${score} điểm</strong> (phần tự chấm) vào cột <strong>${targetCol}</strong>.<br>
             <span style="font-size:0.82rem;">📝 Một số câu chờ Giáo viên xem xét & cập nhật điểm chính thức.</span>
@@ -22287,7 +22297,7 @@ render_ai_geometry(dom) {
         if (this.currentUser && this.currentUser.role === 'student' && asm && asm.id) {
           if (typeof db !== 'undefined' && db.addExamAttempt) {
             db.addExamAttempt({
-              id: 'att_' + Date.now(),
+              id: 'att_' + Date.now() + '_' + String(this.currentUser.id || 'stu').replace(/[^a-zA-Z0-9_-]/g, '') + '_' + Math.random().toString(36).slice(2, 5),
               examId: asm.id,
               studentId: this.currentUser.id,
               studentName: this.currentUser.name || this.currentUser.fullName || 'Học sinh',

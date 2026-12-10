@@ -36,6 +36,107 @@ let saveScheduled = false;
 let dbVersion = 1;
 let lastModified = 0;
 
+let dbStateCache = { version: -1, etag: '', jsonBuf: null, gzipBuf: null, building: null, buildingVer: -1 };
+function invalidateDbStateCache() {
+  dbStateCache.version = -1;
+  dbStateCache.etag = '';
+  dbStateCache.jsonBuf = null;
+  dbStateCache.gzipBuf = null;
+  dbStateCache.building = null;
+  dbStateCache.buildingVer = -1;
+}
+
+async function getSerializedDbState() {
+  const curVer = dbVersion;
+  const curMod = lastModified;
+  const curEtag = `W/"db-v${curVer}-${curMod}"`;
+  if (dbStateCache.version === curVer && dbStateCache.etag === curEtag && dbStateCache.jsonBuf) {
+    return dbStateCache;
+  }
+  if (dbStateCache.building && dbStateCache.buildingVer === curVer) {
+    return dbStateCache.building;
+  }
+  const buildP = (async () => {
+    if (inMemoryDB) {
+      inMemoryDB._version = curVer;
+      inMemoryDB._lastModified = curMod;
+    }
+    const jsonBuf = Buffer.from(JSON.stringify(inMemoryDB || {}), 'utf8');
+    const gzipBuf = await new Promise((resolve) => {
+      zlib.gzip(jsonBuf, { level: 6 }, (err, gz) => resolve(err ? null : gz));
+    });
+    const entry = { version: curVer, etag: curEtag, jsonBuf, gzipBuf, building: null, buildingVer: -1 };
+    if (dbVersion === curVer && lastModified === curMod) {
+      dbStateCache = entry;
+    }
+    return entry;
+  })();
+  dbStateCache.buildingVer = curVer;
+  dbStateCache.building = buildP;
+  try {
+    return await buildP;
+  } finally {
+    if (dbStateCache.building === buildP) dbStateCache.building = null;
+  }
+}
+
+function applyServerGradebookUpdate(dbObj, upd) {
+  if (!dbObj || !upd || !upd.studentId || !upd.subjectId) return;
+  const val = parseFloat(upd.scoreValue);
+  if (isNaN(val)) return;
+  if (!Array.isArray(dbObj.gradebook)) dbObj.gradebook = [];
+  const sid = String(upd.studentId);
+  const subId = String(upd.subjectId);
+  let record = dbObj.gradebook.find(r => r && String(r.studentId) === sid && String(r.subjectId) === subId);
+  if (!record) {
+    const stu = Array.isArray(dbObj.students) ? dbObj.students.find(s => s && String(s.id) === sid) : null;
+    record = {
+      id: 'gb_' + sid + '_' + subId,
+      studentId: sid,
+      studentName: upd.studentName || (stu && (stu.name || stu.fullName)) || ('Học sinh ' + sid),
+      classId: upd.classId || (stu && stu.classId) || '',
+      subjectId: subId,
+      tx1: null, tx2: null, tx3: null, tx4: null,
+      gk: null, ck: null, tbm: null,
+      updatedAt: new Date().toISOString()
+    };
+    dbObj.gradebook.push(record);
+  }
+  const typeUpper = String(upd.scoreType || 'TX').toUpperCase();
+  if (typeUpper === 'TX1') record.tx1 = val;
+  else if (typeUpper === 'TX2') record.tx2 = val;
+  else if (typeUpper === 'TX3') record.tx3 = val;
+  else if (typeUpper === 'TX4') record.tx4 = val;
+  else if (typeUpper.includes('TX')) {
+    if (record.tx1 === null || record.tx1 === undefined) record.tx1 = val;
+    else if (record.tx2 === null || record.tx2 === undefined) record.tx2 = val;
+    else if (record.tx3 === null || record.tx3 === undefined) record.tx3 = val;
+    else record.tx4 = val;
+  } else if (typeUpper.includes('GK') || typeUpper === 'GIUA_KY') {
+    record.gk = val;
+  } else if (typeUpper.includes('CK') || typeUpper === 'CUOI_KY') {
+    record.ck = val;
+  } else {
+    if (record.tx1 === null || record.tx1 === undefined) record.tx1 = val;
+    else if (record.tx2 === null || record.tx2 === undefined) record.tx2 = val;
+    else if (record.tx3 === null || record.tx3 === undefined) record.tx3 = val;
+    else record.tx4 = val;
+  }
+  const txScores = [record.tx1, record.tx2, record.tx3, record.tx4].filter(v => v !== null && v !== undefined && !isNaN(v));
+  let divisor = txScores.length;
+  let sum = txScores.reduce((a, b) => a + b, 0);
+  if (record.gk !== null && record.gk !== undefined && !isNaN(record.gk)) {
+    sum += record.gk * 2;
+    divisor += 2;
+  }
+  if (record.ck !== null && record.ck !== undefined && !isNaN(record.ck)) {
+    sum += record.ck * 3;
+    divisor += 3;
+  }
+  if (divisor > 0) record.tbm = Math.round((sum / divisor) * 10) / 10;
+  record.updatedAt = new Date().toISOString();
+}
+
 function serverHasCoreData(st) {
   if (!st || typeof st !== 'object') return false;
   const keys = ['teachers', 'students', 'classesList', 'classes', 'exams', 'assignments', 'questions', 'uploadedFiles', 'submissions', 'examAttempts', 'teachingTools'];
@@ -284,7 +385,59 @@ const MIME_TYPES = {
 
 // Static File In-Memory Cache for High-Frequency Assets (Index, App, Tools)
 const staticCache = new Map();
-const COMPRESSIBLE_TYPES = new Set(['text/html; charset=utf-8', 'text/css; charset=utf-8', 'application/javascript; charset=utf-8', 'application/json; charset=utf-8']);
+const staticInFlight = new Map();
+let staticCacheBytes = 0;
+const STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const STATIC_CACHE_MAX_FILE_BYTES = 4 * 1024 * 1024;
+const COMPRESSIBLE_TYPES = new Set(['text/html; charset=utf-8', 'text/css; charset=utf-8', 'application/javascript; charset=utf-8', 'application/json; charset=utf-8', 'image/svg+xml']);
+
+async function getStaticAssetEntry(filePath, stats, contentType, isCompressible) {
+  const cached = staticCache.get(filePath);
+  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    // Touch LRU order
+    staticCache.delete(filePath);
+    staticCache.set(filePath, cached);
+    return cached;
+  }
+  if (staticInFlight.has(filePath)) {
+    return staticInFlight.get(filePath);
+  }
+  const loadP = (async () => {
+    const rawBuf = await fs.promises.readFile(filePath);
+    let gzipBuf = null;
+    if (isCompressible) {
+      gzipBuf = await new Promise((resolve) => {
+        zlib.gzip(rawBuf, { level: 6 }, (err, gz) => resolve(err ? null : gz));
+      });
+    }
+    const etag = `W/"${stats.size}-${Math.floor(stats.mtimeMs)}"`;
+    const entrySize = rawBuf.length + (gzipBuf ? gzipBuf.length : 0);
+    const entry = { mtimeMs: stats.mtimeMs, size: stats.size, etag, contentType, rawBuf, gzipBuf, entrySize };
+
+    const prev = staticCache.get(filePath);
+    if (prev) {
+      staticCacheBytes = Math.max(0, staticCacheBytes - prev.entrySize);
+      staticCache.delete(filePath);
+    }
+    while (staticCacheBytes + entrySize > STATIC_CACHE_MAX_BYTES && staticCache.size > 0) {
+      const oldestKey = staticCache.keys().next().value;
+      const oldest = staticCache.get(oldestKey);
+      staticCacheBytes = Math.max(0, staticCacheBytes - (oldest ? oldest.entrySize : 0));
+      staticCache.delete(oldestKey);
+    }
+    if (entrySize <= STATIC_CACHE_MAX_BYTES) {
+      staticCache.set(filePath, entry);
+      staticCacheBytes += entrySize;
+    }
+    return entry;
+  })();
+  staticInFlight.set(filePath, loadP);
+  try {
+    return await loadP;
+  } finally {
+    if (staticInFlight.get(filePath) === loadP) staticInFlight.delete(filePath);
+  }
+}
 
 function getRequestBody(req, maxBytes = 50 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -961,6 +1114,35 @@ function decodeBase64DataUrl(dataUrl) {
 
 const proctorExamConfigCache = new Map(); // baseExamId -> { lateThresholdMinutes, openTime }
 
+// Định kỳ giải phóng snapshot nặng sau khi học sinh đã nộp bài & dọn phòng thi cũ để bảo vệ RAM 512MB
+const proctorCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  proctorRooms.forEach((room, key) => {
+    room.students.forEach(st => {
+      if (st.status === 'submitted' && st.lastHeartbeat && (now - st.lastHeartbeat > 5 * 60 * 1000)) {
+        st.lastSnapshot = null;
+        st.dualCamSnapshot = null;
+        if (Array.isArray(st.violations)) {
+          st.violations.forEach(v => { if (v && v.snapshot) v.snapshot = null; });
+        }
+      }
+    });
+    const noTeachers = !room.teacherClients || room.teacherClients.size === 0;
+    const noStudents = !room.studentClients || room.studentClients.size === 0;
+    if (noTeachers && noStudents && room.createdAt && (now - room.createdAt > 8 * 3600 * 1000)) {
+      let recentActivity = false;
+      room.students.forEach(st => {
+        if (st.lastHeartbeat && (now - st.lastHeartbeat < 2 * 3600 * 1000)) recentActivity = true;
+      });
+      if (!recentActivity) {
+        if (room.flushTimer) { try { clearTimeout(room.flushTimer); } catch (e) {} }
+        proctorRooms.delete(key);
+      }
+    }
+  });
+}, 120000);
+if (proctorCleanupTimer.unref) proctorCleanupTimer.unref();
+
 function parseBaseExamId(roomOrExamId) {
   const s = String(roomOrExamId || '').trim();
   const idx = s.indexOf('::class::');
@@ -1265,9 +1447,12 @@ const server = http.createServer(async (req, res) => {
   // =========================================================================
   // 🩺 RENDER CLOUD HEALTHCHECK
   // =========================================================================
-  if (reqPath === '/health' || reqPath === '/api/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ status: 'ok', uptime: process.uptime(), timestamp: Date.now() }));
+  if (reqPath === '/health' || reqPath === '/api/health' || reqPath === '/ping') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+    });
+    res.end(JSON.stringify({ status: 'ok', version: dbVersion, uptime: process.uptime(), timestamp: Date.now() }));
     return;
   }
 
@@ -2444,33 +2629,35 @@ const server = http.createServer(async (req, res) => {
   // =========================================================================
   if (reqPath === '/api/db/state' && req.method === 'GET') {
     try {
-      if (inMemoryDB) {
-        inMemoryDB._version = dbVersion;
-        inMemoryDB._lastModified = lastModified;
-      }
-      const dataStr = JSON.stringify(inMemoryDB || {});
-      const acceptEncoding = req.headers['accept-encoding'] || '';
-
-      if (acceptEncoding.includes('gzip')) {
-        zlib.gzip(Buffer.from(dataStr), (err, gzipped) => {
-          if (err) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(dataStr);
-          } else {
-            res.writeHead(200, {
-              'Content-Type': 'application/json; charset=utf-8',
-              'Content-Encoding': 'gzip',
-              'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
-            });
-            res.end(gzipped);
-          }
+      const snap = await getSerializedDbState();
+      const ifNoneMatch = req.headers['if-none-match'];
+      if (ifNoneMatch && ifNoneMatch === snap.etag) {
+        res.writeHead(304, {
+          'ETag': snap.etag,
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
         });
+        res.end();
+        return;
+      }
+      const acceptEncoding = req.headers['accept-encoding'] || '';
+      if (acceptEncoding.includes('gzip') && snap.gzipBuf) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Encoding': 'gzip',
+          'Content-Length': snap.gzipBuf.length,
+          'ETag': snap.etag,
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+        });
+        res.end(snap.gzipBuf);
       } else {
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': snap.jsonBuf.length,
+          'ETag': snap.etag,
           'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
         });
-        res.end(dataStr);
+        res.end(snap.jsonBuf);
       }
     } catch (err) {
       console.error('API Get State error:', err);
@@ -2565,6 +2752,7 @@ const server = http.createServer(async (req, res) => {
       lastModified = Date.now();
       inMemoryDB._version = dbVersion;
       inMemoryDB._lastModified = lastModified;
+      invalidateDbStateCache();
 
       scheduleDiskFlush(); // Non-blocking async persistence
 
@@ -2602,6 +2790,7 @@ const server = http.createServer(async (req, res) => {
         lastModified = Date.now();
         inMemoryDB._version = dbVersion;
         inMemoryDB._lastModified = lastModified;
+        invalidateDbStateCache();
         scheduleDiskFlush();
       }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -2620,14 +2809,72 @@ const server = http.createServer(async (req, res) => {
   if (reqPath === '/api/db/submit-exam' && req.method === 'POST') {
     try {
       const rawBody = await getRequestBody(req, 5 * 1024 * 1024);
-      const attempt = JSON.parse(rawBody.toString('utf8'));
+      const payload = JSON.parse(rawBody.toString('utf8') || '{}');
+      const attempt = (payload && payload.attempt && typeof payload.attempt === 'object') ? payload.attempt : payload;
 
-      if (!inMemoryDB.examAttempts) inMemoryDB.examAttempts = [];
-      inMemoryDB.examAttempts.unshift(attempt);
+      if (!inMemoryDB) inMemoryDB = {};
+      if (!Array.isArray(inMemoryDB.examAttempts)) inMemoryDB.examAttempts = [];
+      if (attempt && typeof attempt === 'object') {
+        const aId = attempt.id ? String(attempt.id) : '';
+        const existIdx = aId ? inMemoryDB.examAttempts.findIndex(a => a && String(a.id) === aId) : -1;
+        if (existIdx !== -1) {
+          inMemoryDB.examAttempts[existIdx] = { ...inMemoryDB.examAttempts[existIdx], ...attempt };
+        } else {
+          inMemoryDB.examAttempts.unshift(attempt);
+        }
+      }
+      if (payload && payload.gradebookUpdate) {
+        applyServerGradebookUpdate(inMemoryDB, payload.gradebookUpdate);
+      }
+
+      dbVersion++;
+      lastModified = Date.now();
+      inMemoryDB._version = dbVersion;
+      inMemoryDB._lastModified = lastModified;
+      invalidateDbStateCache();
       scheduleDiskFlush();
 
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ success: true, attemptId: attempt.id }));
+      res.end(JSON.stringify({ success: true, attemptId: attempt && attempt.id, version: dbVersion, timestamp: lastModified }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
+  // =========================================================================
+  // API 4b: Fast Concurrent Assignment Submission Endpoint (/api/db/submit-assignment)
+  // =========================================================================
+  if (reqPath === '/api/db/submit-assignment' && req.method === 'POST') {
+    try {
+      const rawBody = await getRequestBody(req, 10 * 1024 * 1024);
+      const payload = JSON.parse(rawBody.toString('utf8') || '{}');
+      const sub = (payload && payload.submission && typeof payload.submission === 'object') ? payload.submission : payload;
+
+      if (!inMemoryDB) inMemoryDB = {};
+      if (!Array.isArray(inMemoryDB.submissions)) inMemoryDB.submissions = [];
+      if (sub && typeof sub === 'object') {
+        const idx = inMemoryDB.submissions.findIndex(s =>
+          s && ((sub.id && String(s.id) === String(sub.id)) ||
+                (sub.assignmentId && sub.studentId && s.assignmentId === sub.assignmentId && s.studentId === sub.studentId))
+        );
+        if (idx !== -1) {
+          inMemoryDB.submissions[idx] = { ...inMemoryDB.submissions[idx], ...sub };
+        } else {
+          inMemoryDB.submissions.push(sub);
+        }
+      }
+
+      dbVersion++;
+      lastModified = Date.now();
+      inMemoryDB._version = dbVersion;
+      inMemoryDB._lastModified = lastModified;
+      invalidateDbStateCache();
+      scheduleDiskFlush();
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ success: true, submissionId: sub && sub.id, version: dbVersion, timestamp: lastModified }));
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ success: false, error: err.message }));
@@ -2658,21 +2905,34 @@ const server = http.createServer(async (req, res) => {
   // ⚡ HIGH-SPEED STATIC ASSET SERVING WITH GZIP COMPRESSION & CACHING
   // =========================================================================
   let fileRelative = reqPath === '/' ? '/index.html' : reqPath;
-  let filePath = path.join(PUBLIC_DIR, decodeURIComponent(fileRelative));
+  let decodedRel = '';
+  try {
+    decodedRel = decodeURIComponent(fileRelative);
+  } catch (decErr) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('400 Bad Request');
+    return;
+  }
+  let filePath = path.resolve(PUBLIC_DIR, decodedRel.replace(/^\/+/, ''));
 
   // Security check: prevent directory traversal
-  if (!filePath.startsWith(PUBLIC_DIR)) {
+  if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('403 Forbidden');
     return;
   }
 
-  fs.stat(filePath, (err, stats) => {
-    if (err || !stats.isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('404 Not Found');
-      return;
-    }
+  let stats = null;
+  try {
+    stats = await fs.promises.stat(filePath);
+  } catch (err) {
+    stats = null;
+  }
+  if (!stats || !stats.isFile()) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('404 Not Found');
+    return;
+  }
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
@@ -2699,41 +2959,77 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Serve with Gzip compression if supported
-    if (isCompressible && acceptEncoding.includes('gzip')) {
-      fs.readFile(filePath, (readErr, fileBuf) => {
-        if (readErr) {
-          res.writeHead(500);
+    const isUploadAsset = reqPath.startsWith('/uploads/');
+    const hasVersionQuery = !!(urlParts[1] && /(?:^|&)v=/.test(urlParts[1]));
+    const cacheHeader = (ext === '.html')
+      ? 'no-cache, must-revalidate'
+      : (hasVersionQuery || (ext !== '.js' && ext !== '.html'))
+        ? 'public, max-age=86400'
+        : 'public, max-age=300, stale-while-revalidate=60';
+
+    if (!isUploadAsset && stats.size <= STATIC_CACHE_MAX_FILE_BYTES) {
+      try {
+        const entry = await getStaticAssetEntry(filePath, stats, contentType, isCompressible);
+        if (req.headers['if-none-match'] === entry.etag) {
+          res.writeHead(304, {
+            'ETag': entry.etag,
+            'Cache-Control': cacheHeader,
+            'Access-Control-Allow-Origin': '*'
+          });
           res.end();
           return;
         }
-        zlib.gzip(fileBuf, (zipErr, gzippedBuf) => {
-          if (zipErr) {
-            res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': fileBuf.length });
-            res.end(fileBuf);
-          } else {
-            res.writeHead(200, {
-              'Content-Type': contentType,
-              'Content-Encoding': 'gzip',
-              'Content-Length': gzippedBuf.length,
-              'Cache-Control': (ext === '.html' || ext === '.js') ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600',
-              'Access-Control-Allow-Origin': '*'
-            });
-            res.end(gzippedBuf);
-          }
-        });
+        if (isCompressible && acceptEncoding.includes('gzip') && entry.gzipBuf) {
+          res.writeHead(200, {
+            'Content-Type': contentType,
+            'Content-Encoding': 'gzip',
+            'Content-Length': entry.gzipBuf.length,
+            'ETag': entry.etag,
+            'Vary': 'Accept-Encoding',
+            'Cache-Control': cacheHeader,
+            'Access-Control-Allow-Origin': '*'
+          });
+          res.end(entry.gzipBuf);
+        } else {
+          res.writeHead(200, {
+            'Content-Type': contentType,
+            'Content-Length': entry.rawBuf.length,
+            'ETag': entry.etag,
+            'Cache-Control': cacheHeader,
+            'Access-Control-Allow-Origin': '*'
+          });
+          res.end(entry.rawBuf);
+        }
+      } catch (cacheErr) {
+        res.writeHead(500);
+        res.end();
+      }
+      return;
+    }
+
+    // Large static files or /uploads/*: stream directly from disk without buffering RAM
+    if (isCompressible && acceptEncoding.includes('gzip')) {
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Encoding': 'gzip',
+        'Vary': 'Accept-Encoding',
+        'Cache-Control': cacheHeader,
+        'Access-Control-Allow-Origin': '*'
       });
+      const rs = fs.createReadStream(filePath);
+      const gz = zlib.createGzip({ level: 6 });
+      rs.on('error', () => { try { res.end(); } catch (e) {} });
+      gz.on('error', () => { try { res.end(); } catch (e) {} });
+      rs.pipe(gz).pipe(res);
     } else {
       res.writeHead(200, {
         'Content-Type': contentType,
         'Content-Length': stats.size,
-        'Cache-Control': (ext === '.html' || ext === '.js') ? 'no-cache, no-store, must-revalidate' : 'public, max-age=3600',
+        'Cache-Control': cacheHeader,
         'Access-Control-Allow-Origin': '*'
-
       });
       fs.createReadStream(filePath).pipe(res);
     }
-  });
 });
 
 // Render/Proxy Keep-Alive timeouts
