@@ -1,0 +1,1747 @@
+{
+  "schoolInfo": {
+    "name": "TH-THCS AMA TRANG LƠNG",
+    "address": "Dliê Ya, Đắk Lắk",
+    "principal": "Thầy Y Krơr Niê",
+    "phone": "0500.3871234",
+    "email": "amatranglong.thcs@daklak.edu.vn"
+  },
+  "academicYears": [
+    {
+      "id": "2025-2026",
+      "name": "Năm học 2025-2026",
+      "current": true,
+      "isCurrent": true
+    },
+    {
+      "id": "2026-2027",
+      "name": "Năm học 2026-2027",
+      "current": false,
+      "isCurrent": false
+    }
+  ],
+  "selectedSchoolYear": "2025-2026",
+  "semesters": [
+    {
+      "id": "HK1",
+      "name": "Học kỳ I",
+      "current": true
+    },
+    {
+      "id": "HK2",
+      "name": "Học kỳ II",
+      "current": false
+    }
+  ],
+  "grades": [
+    6,
+    7,
+    8,
+    9
+  ],
+  "classes": [],
+  "subjects": [
+    {
+      "id": "toan",
+      "name": "Toán học",
+      "icon": "📐"
+    },
+    {
+      "id": "van",
+      "name": "Ngữ văn",
+      "icon": "📖"
+    },
+    {
+      "id": "anh",
+      "name": "Tiếng Anh",
+      "icon": "🇬🇧"
+    },
+    {
+      "id": "khtn",
+      "name": "Khoa học Tự nhiên",
+      "icon": "🔬"
+    },
+    {
+      "id": "lsdl",
+      "name": "Lịch sử và Địa lý",
+      "icon": "🗺️"
+    },
+    {
+      "id": "tin",
+      "name": "Tin học",
+      "icon": "💻"
+    },
+    {
+      "id": "gdcd",
+      "name": "Giáo dục Công dân",
+      "icon": "⚖️"
+    },
+    {
+      "id": "congnghe",
+      "name": "Công nghệ",
+      "icon": "🛠️"
+    },
+    {
+      "id": "nghethuat",
+      "name": "Nghệ thuật (Âm nhạc / Mỹ thuật)",
+      "icon": "🎨"
+    },
+    {
+      "id": "gdtc",
+      "name": "Giáo dục Thể chất",
+      "icon": "⚽"
+    },
+    {
+      "id": "hn_trainghiem",
+      "name": "HĐ Trải nghiệm, Hướng nghiệp",
+      "icon": "🌟"
+    }
+  ],
+  "teachers": [],
+  "students": [],
+  "chapters": [
+    {
+      "id": "toan_c1",
+      "subjectId": "toan",
+      "title": "Chủ đề 1: Số tự nhiên & Các phép tính"
+    },
+    {
+      "id": "toan_c2",
+      "subjectId": "toan",
+      "title": "Chủ đề 2: Tính chia hết trong tập hợp N"
+    },
+    {
+      "id": "toan_c3",
+      "subjectId": "toan",
+      "title": "Chủ đề 3: Phân số và Số thập phân"
+    },
+    {
+      "id": "van_c1",
+      "subjectId": "van",
+      "title": "Chủ đề 1: Truyện dân gian (Truyền thuyết & Cổ tích)"
+    },
+    {
+      "id": "van_c2",
+      "subjectId": "van",
+      "title": "Chủ đề 2: Thơ và Thơ trữ tình"
+    },
+    {
+      "id": "anh_c1",
+      "subjectId": "anh",
+      "title": "Unit 1: My New School"
+    },
+    {
+      "id": "anh_c2",
+      "subjectId": "anh",
+      "title": "Unit 2: My House"
+    },
+    {
+      "id": "tin_c1",
+      "subjectId": "tin",
+      "title": "Chủ đề A: Máy tính và Cộng đồng"
+    },
+    {
+      "id": "tin_c2",
+      "subjectId": "tin",
+      "title": "Chủ đề B: Mạng máy tính và Internet"
+    },
+    {
+      "id": "khtn_c1",
+      "subjectId": "khtn",
+      "title": "Chủ đề 1: Các phép đo & Tế bào - Đơn vị của sự sống"
+    },
+    {
+      "id": "lsdl_c1",
+      "subjectId": "lsdl",
+      "title": "Chủ đề 1: Lịch sử và Địa lý THCS"
+    },
+    {
+      "id": "gdcd_c1",
+      "subjectId": "gdcd",
+      "title": "Chủ đề 1: Tự hào về truyền thống gia đình"
+    }
+  ],
+  "lessons": [],
+  "uploadedFiles": [],
+  "questions": [],
+  "assignments": [],
+  "submissions": [],
+  "exams": [],
+  "examAttempts": [],
+  "attendance": [],
+  "messages": [],
+  "parents": [],
+  "rolesPermissions": {
+    "admin": [
+      "full_access"
+    ],
+    "teacher": [
+      "manage_lessons",
+      "manage_questions",
+      "manage_exams",
+      "grade_submissions",
+      "chat_parents",
+      "use_ai"
+    ],
+    "student": [
+      "view_lessons",
+      "submit_assignments",
+      "take_exams",
+      "view_grades"
+    ],
+    "parent": [
+      "view_grades",
+      "view_attendance",
+      "chat_teachers"
+    ]
+  },
+  "roleGroups": [
+    {
+      "id": "admin_super",
+      "name": "Admin Cấp Cao",
+      "description": "Quản trị viên toàn quyền hệ thống",
+      "isSystem": true,
+      "permissions": {
+        "info": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "academicYear": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "classes": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "subjects": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "teachers": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "students": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "parents": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "reports": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "backup": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "permissions": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "lessons": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "questions": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "exams": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "gradebook": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "id": "bgh",
+      "name": "Ban Giám Hiệu (Hiệu trưởng / Phó HT)",
+      "description": "Ban Giám hiệu nhà trường - Quản lý tổng thể",
+      "isSystem": false,
+      "permissions": {
+        "info": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "academicYear": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "classes": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "subjects": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "teachers": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "students": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "parents": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "reports": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "backup": {
+          "read": true,
+          "edit": false,
+          "delete": false
+        },
+        "permissions": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "lessons": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "questions": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "exams": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "gradebook": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        }
+      }
+    },
+    {
+      "id": "to_truong",
+      "name": "Tổ Trưởng Bộ Môn",
+      "description": "Quản lý chuyên môn & kiểm tra bộ môn",
+      "isSystem": false,
+      "permissions": {
+        "lessons": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "questions": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "exams": {
+          "read": true,
+          "edit": true,
+          "delete": true
+        },
+        "gradebook": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "reports": {
+          "read": true,
+          "edit": false,
+          "delete": false
+        },
+        "students": {
+          "read": true,
+          "edit": false,
+          "delete": false
+        }
+      }
+    },
+    {
+      "id": "giao_vien",
+      "name": "Giáo Viên Bộ Môn",
+      "description": "Giảng dạy, ra đề, chấm điểm & quản lý học sinh",
+      "isSystem": false,
+      "permissions": {
+        "lessons": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "questions": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "exams": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "gradebook": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "students": {
+          "read": true,
+          "edit": false,
+          "delete": false
+        }
+      }
+    },
+    {
+      "id": "hoc_sinh",
+      "name": "Học Sinh",
+      "description": "Học sinh làm bài, luyện tập & xem kết quả",
+      "isSystem": false,
+      "permissions": {
+        "student_lessons": {
+          "read": true,
+          "edit": false,
+          "delete": false
+        },
+        "student_exams": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "student_practice": {
+          "read": true,
+          "edit": true,
+          "delete": false
+        },
+        "student_grades": {
+          "read": true,
+          "edit": false,
+          "delete": false
+        }
+      }
+    }
+  ],
+  "subjectsList": [
+    {
+      "id": "sub_toan",
+      "code": "TOAN",
+      "name": "Toán học",
+      "periodsPerWeek": 4,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_van",
+      "code": "VAN",
+      "name": "Ngữ văn",
+      "periodsPerWeek": 4,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_anh",
+      "code": "ANH",
+      "name": "Tiếng Anh (Ngoại ngữ 1)",
+      "periodsPerWeek": 3,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_khtn",
+      "code": "KHTN",
+      "name": "Khoa học tự nhiên",
+      "periodsPerWeek": 4,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_lsdl",
+      "code": "LSDL",
+      "name": "Lịch sử và Địa lí",
+      "periodsPerWeek": 3,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_gddc",
+      "code": "GDCD",
+      "name": "Giáo dục công dân",
+      "periodsPerWeek": 1,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_tin",
+      "code": "TIN",
+      "name": "Tin học",
+      "periodsPerWeek": 1,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_congnghe",
+      "code": "CN",
+      "name": "Công nghệ",
+      "periodsPerWeek": 1,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_gdtc",
+      "code": "GDTC",
+      "name": "Giáo dục thể chất",
+      "periodsPerWeek": 2,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_nghethuat",
+      "code": "NT",
+      "name": "Nghệ thuật (Âm nhạc, Mĩ thuật)",
+      "periodsPerWeek": 2,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_hdtung",
+      "code": "HDTN",
+      "name": "Hoạt động trải nghiệm, hướng nghiệp",
+      "periodsPerWeek": 3,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    },
+    {
+      "id": "sub_gddp",
+      "code": "GDDP",
+      "name": "Nội dung giáo dục địa phương",
+      "periodsPerWeek": 1,
+      "type": "Bắt buộc",
+      "grades": "6,7,8,9"
+    }
+  ],
+  "classesList": [],
+  "userGroups": [
+    {
+      "id": "admin",
+      "name": "Quản trị hệ thống (Admin)",
+      "code": "ADMIN",
+      "description": "Quyền tối cao toàn hệ thống"
+    },
+    {
+      "id": "bgh",
+      "name": "Ban Giám Hiệu (BGH)",
+      "code": "BGH",
+      "description": "Chỉ đạo & Giám sát dạy học"
+    },
+    {
+      "id": "totruong",
+      "name": "Tổ trưởng chuyên môn",
+      "code": "TOTRUONG",
+      "description": "Quản lý tổ bộ môn & duyệt KHBD"
+    },
+    {
+      "id": "giaovien",
+      "name": "Giáo viên bộ môn",
+      "code": "GIAOVIEN",
+      "description": "Giảng dạy, giao bài tập & chấm điểm"
+    },
+    {
+      "id": "nhanvien",
+      "name": "Nhân viên văn phòng",
+      "code": "NHANVIEN",
+      "description": "Quản lý hồ sơ & thiết bị"
+    },
+    {
+      "id": "hocsinh",
+      "name": "Học sinh",
+      "code": "HOCSINH",
+      "description": "Học tập & làm bài thi"
+    },
+    {
+      "id": "phuhuynh",
+      "name": "Phụ huynh học sinh",
+      "code": "PHUHUYNH",
+      "description": "Theo dõi kết quả & điểm danh"
+    }
+  ],
+  "groupPermissions": {
+    "admin": {
+      "years": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "school_info_view": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "user_groups": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "user_management": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "classes": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "subjects": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "teachers": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "students": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "parents": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "reports": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "backup": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "lessons": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "questions": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "assignments": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "exams": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "grading": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_picker": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "attendance": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "messages": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_hub": {
+        "view": true,
+        "edit": true,
+        "delete": true,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      }
+    },
+    "bgh": {
+      "years": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "school_info_view": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "user_groups": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "user_management": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "classes": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "subjects": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "teachers": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "students": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "parents": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "reports": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "backup": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "lessons": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "questions": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "assignments": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "exams": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "grading": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_picker": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "attendance": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "messages": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_hub": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": true,
+        "export": true,
+        "showMenu": true
+      }
+    },
+    "totruong": {
+      "years": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "school_info_view": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_groups": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_management": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "classes": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "subjects": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "teachers": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "students": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "parents": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "reports": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "backup": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "lessons": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "questions": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "assignments": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "exams": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "grading": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_picker": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "attendance": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "messages": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_hub": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      }
+    },
+    "giaovien": {
+      "years": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "school_info_view": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_groups": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_management": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "classes": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "subjects": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "teachers": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "students": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "parents": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "reports": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "backup": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "lessons": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "questions": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "assignments": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "exams": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "grading": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_picker": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "attendance": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "messages": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_hub": {
+        "view": true,
+        "edit": true,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      }
+    },
+    "nhanvien": {
+      "years": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "school_info_view": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_groups": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_management": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "classes": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "subjects": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "teachers": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "students": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "parents": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "reports": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "backup": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "lessons": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "questions": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "assignments": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "exams": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "grading": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_picker": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "attendance": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "messages": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_hub": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      }
+    },
+    "hocsinh": {
+      "years": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "school_info_view": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_groups": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_management": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "classes": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "subjects": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "teachers": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "students": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "parents": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "reports": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "backup": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "lessons": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "questions": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "assignments": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "exams": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "grading": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_picker": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "attendance": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "messages": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_hub": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      }
+    },
+    "phuhuynh": {
+      "years": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "school_info_view": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_groups": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "user_management": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "classes": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "subjects": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "teachers": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "students": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "parents": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "reports": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "backup": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "lessons": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "questions": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "assignments": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "exams": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "grading": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_picker": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "attendance": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "messages": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      },
+      "ai_hub": {
+        "view": true,
+        "edit": false,
+        "delete": false,
+        "import": false,
+        "export": true,
+        "showMenu": true
+      }
+    }
+  },
+  "users": [
+    {
+      "id": "usr_admin",
+      "name": "Quản trị viên hệ thống",
+      "username": "admin",
+      "groupId": "admin",
+      "status": "active",
+      "phone": "",
+      "email": ""
+    }
+  ],
+  "teachingTools": [],
+  "visitCount": 0
+}
