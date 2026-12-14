@@ -15940,12 +15940,114 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
     // ─────────────────────────────────────────────────────────────
     let camStreamEvtSource = null;
     let highSpeedStreamInterval = null;
+    let plickersPollInterval = null;
+    let lastPlickersSeq = 0;
+
+    const handlePlickersEvent = (data) => {
+      try {
+        if (!data || typeof data !== 'object') return;
+        // A. Handle Phone Connected Handshake
+        if (data.type === 'phone_connected') {
+          isPhoneConnected = true;
+          soundFX.magicChime();
+
+          const waitBanner = modal.querySelector('#plk-mobile-wait-box');
+          const waitText = modal.querySelector('#plk-phone-conn-text');
+          const btnStartNow = modal.querySelector('#plk-btn-mobile-start-now');
+
+          if (waitBanner) {
+            waitBanner.style.background = '#ecfdf5';
+            waitBanner.style.borderColor = '#10b981';
+          }
+          if (waitText) {
+            waitText.innerHTML = '<span style="color:#059669;font-weight:900;">🟢 ĐIỆN THOẠI ĐÃ KẾT NỐI THÀNH CÔNG!</span><br><span style="font-size:0.85rem;color:#047857;">Chuẩn bị khởi động đấu trường...</span>';
+          }
+          if (btnStartNow) {
+            btnStartNow.style.display = 'inline-flex';
+            btnStartNow.style.background = 'linear-gradient(135deg, #10b981, #059669)';
+          }
+
+          // Auto advance after 1.4s if chosen mobile mode
+          if (chosenCameraMode === 'mobile' && !isGameRunning) {
+            setTimeout(() => {
+              if (!isGameRunning) startCountdownSequence();
+            }, 1400);
+          }
+        }
+
+        // B. Handle Student Card Scanned from Mobile Phone
+        if (data.type === 'scan_result') {
+          const idx = data.studentIndex;
+          const chosen = data.answer || 'A';
+          const name = data.studentName || (activeClassList[idx] || `Học sinh #${idx+1}`);
+
+          if (idx !== undefined && idx >= 0 && idx < activeClassList.length) {
+            scannedAnswers[idx] = chosen;
+
+            const pill = modal.querySelector(`.plickers-stu-pill[data-idx="${idx}"]`);
+            if (pill) {
+              pill.style.background = '#ecfdf5';
+              pill.style.borderColor = '#10b981';
+              pill.style.color = '#065f46';
+              pill.style.transform = 'scale(1.08)';
+              pill.style.boxShadow = '0 0 20px rgba(16,185,129,0.5)';
+              pill.innerHTML = `✅ #${idx + 1} ${name.split(' ').pop()} (${chosen})`;
+              setTimeout(() => { pill.style.transform = 'scale(1)'; }, 300);
+            }
+
+            const totalScanned = Object.keys(scannedAnswers).length;
+            const countNumEl = modal.querySelector('#count-num');
+            const pctEl = modal.querySelector('#plickers-percent');
+            if (countNumEl) countNumEl.innerText = totalScanned;
+            if (pctEl) pctEl.innerText = `${Math.round((totalScanned / activeClassList.length) * 100)}% ĐÃ NỘP`;
+
+            soundFX.magicChime();
+          }
+        }
+
+        // C. Handle Remote Control from Mobile Phone
+        if (data.type === 'control_action') {
+          if (data.action === 'reveal') {
+            const revBtn = modal.querySelector('#btn-reveal-plickers-answer');
+            if (revBtn && !isLockedRound) revBtn.click();
+          } else if (data.action === 'next') {
+            const nextBtn = modal.querySelector('#plk-btn-next-question');
+            if (nextBtn) nextBtn.click();
+          }
+        }
+      } catch(err) {}
+    };
+
+    const startPlickersPolling = () => {
+      if (plickersPollInterval) return;
+      plickersPollInterval = setInterval(async () => {
+        if (!modal || !document.getElementById('plickers-arena-modal')) {
+          clearInterval(plickersPollInterval);
+          plickersPollInterval = null;
+          return;
+        }
+        try {
+          const r = await fetch(`/api/plickers/state?since=${lastPlickersSeq}`);
+          if (!r.ok) return;
+          const payload = await r.json();
+          if (payload && Array.isArray(payload.events)) {
+            payload.events.forEach(ev => {
+              if (Number(ev.seq) > lastPlickersSeq) lastPlickersSeq = Number(ev.seq);
+              handlePlickersEvent(ev);
+            });
+          } else if (payload && Number(payload.seq) > lastPlickersSeq) {
+            lastPlickersSeq = Number(payload.seq);
+          }
+        } catch(e) {}
+      }, 2000);
+    };
 
     const initSSEListener = () => {
       try {
         if (plickersEvtSource) plickersEvtSource.close();
         if (camStreamEvtSource) camStreamEvtSource.close();
         if (highSpeedStreamInterval) clearInterval(highSpeedStreamInterval);
+        if (plickersPollInterval) { clearInterval(plickersPollInterval); plickersPollInterval = null; }
 
         // High-Speed Unbuffered Video Sync Loop (Guarantees 20 FPS live video display)
         let lastFrameTs = 0;
@@ -15986,85 +16088,25 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
             }
           } catch(err) {}
         };
-        plickersEvtSource = new EventSource('/api/plickers/events');
+        camStreamEvtSource.onerror = () => {
+          try { if (camStreamEvtSource) camStreamEvtSource.close(); } catch(e) {}
+          camStreamEvtSource = null;
+        };
 
+        plickersEvtSource = new EventSource('/api/plickers/events');
         plickersEvtSource.onmessage = (e) => {
           try {
-            const data = JSON.parse(e.data);
-
-            // A. Handle Phone Connected Handshake
-            if (data.type === 'phone_connected') {
-              isPhoneConnected = true;
-              soundFX.magicChime();
-
-              const waitBanner = modal.querySelector('#plk-mobile-wait-box');
-              const waitText = modal.querySelector('#plk-phone-conn-text');
-              const btnStartNow = modal.querySelector('#plk-btn-mobile-start-now');
-
-              if (waitBanner) {
-                waitBanner.style.background = '#ecfdf5';
-                waitBanner.style.borderColor = '#10b981';
-              }
-              if (waitText) {
-                waitText.innerHTML = '<span style="color:#059669;font-weight:900;">🟢 ĐIỆN THOẠI ĐÃ KẾT NỐI THÀNH CÔNG!</span><br><span style="font-size:0.85rem;color:#047857;">Chuẩn bị khởi động đấu trường...</span>';
-              }
-              if (btnStartNow) {
-                btnStartNow.style.display = 'inline-flex';
-                btnStartNow.style.background = 'linear-gradient(135deg, #10b981, #059669)';
-              }
-
-              // Auto advance after 1.4s if chosen mobile mode
-              if (chosenCameraMode === 'mobile' && !isGameRunning) {
-                setTimeout(() => {
-                  if (!isGameRunning) startCountdownSequence();
-                }, 1400);
-              }
-            }
-
-            // B. Handle Student Card Scanned from Mobile Phone
-            if (data.type === 'scan_result') {
-              const idx = data.studentIndex;
-              const chosen = data.answer || 'A';
-              const name = data.studentName || (activeClassList[idx] || `Học sinh #${idx+1}`);
-
-              if (idx !== undefined && idx >= 0 && idx < activeClassList.length) {
-                scannedAnswers[idx] = chosen;
-
-                const pill = modal.querySelector(`.plickers-stu-pill[data-idx="${idx}"]`);
-                if (pill) {
-                  pill.style.background = '#ecfdf5';
-                  pill.style.borderColor = '#10b981';
-                  pill.style.color = '#065f46';
-                  pill.style.transform = 'scale(1.08)';
-                  pill.style.boxShadow = '0 0 20px rgba(16,185,129,0.5)';
-                  pill.innerHTML = `✅ #${idx + 1} ${name.split(' ').pop()} (${chosen})`;
-                  setTimeout(() => { pill.style.transform = 'scale(1)'; }, 300);
-                }
-
-                const totalScanned = Object.keys(scannedAnswers).length;
-                const countNumEl = modal.querySelector('#count-num');
-                const pctEl = modal.querySelector('#plickers-percent');
-                if (countNumEl) countNumEl.innerText = totalScanned;
-                if (pctEl) pctEl.innerText = `${Math.round((totalScanned / activeClassList.length) * 100)}% ĐÃ NỘP`;
-
-                soundFX.magicChime();
-              }
-            }
-
-            // C. Handle Remote Control from Mobile Phone
-            if (data.type === 'control_action') {
-              if (data.action === 'reveal') {
-                const revBtn = modal.querySelector('#btn-reveal-plickers-answer');
-                if (revBtn && !isLockedRound) revBtn.click();
-              } else if (data.action === 'next') {
-                const nextBtn = modal.querySelector('#plk-btn-next-question');
-                if (nextBtn) nextBtn.click();
-              }
-            }
-
+            handlePlickersEvent(JSON.parse(e.data));
           } catch(err) {}
         };
-      } catch(err) {}
+        plickersEvtSource.onerror = () => {
+          try { if (plickersEvtSource) plickersEvtSource.close(); } catch(e) {}
+          plickersEvtSource = null;
+          startPlickersPolling();
+        };
+      } catch(err) {
+        startPlickersPolling();
+      }
     };
 
     // ─────────────────────────────────────────────────────────────
@@ -16567,6 +16609,10 @@ Trình bày lần lượt từng slide theo cấu trúc chuẩn:
       if (highSpeedStreamInterval) {
         clearInterval(highSpeedStreamInterval);
         highSpeedStreamInterval = null;
+      }
+      if (plickersPollInterval) {
+        clearInterval(plickersPollInterval);
+        plickersPollInterval = null;
       }
       if (cameraStream) {
         cameraStream.getTracks().forEach(t => t.stop());

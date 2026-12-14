@@ -18198,6 +18198,10 @@ render_ai_geometry(dom) {
             if (typeof onDualCamStatus === 'function') onDualCamStatus(conn);
           } catch (e) {}
         });
+        es.onerror = () => {
+          try { if (es) es.close(); } catch (e) {}
+          es = null;
+        };
       } catch (e) {}
     }
 
@@ -19178,6 +19182,7 @@ render_ai_geometry(dom) {
           });
           es.onerror = () => {
             sseHealthy = false;
+            try { es.close(); } catch (e) {}
             const b = modal.querySelector('#lp-sse-badge');
             if (b) { b.textContent = '🟡 Đồng bộ định kỳ'; b.style.background = '#fef3c7'; b.style.color = '#b45309'; }
           };

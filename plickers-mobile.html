@@ -627,21 +627,58 @@
       });
     }
 
-    // EventSource Synchronization from Server
-    function initSSE() {
-      const evtSource = new EventSource('/api/plickers/events');
-      evtSource.onmessage = (e) => {
+    let plickersPollTimer = null;
+    function applyPlickersStateUpdate(data) {
+      if (!data) return;
+      if (data.totalStudents) totalDisp.textContent = data.totalStudents;
+      if (data.resetScans) {
+        scannedSet.clear();
+        countDisp.textContent = '0';
+      }
+    }
+
+    function startPlickersPolling() {
+      if (plickersPollTimer) return;
+      let lastSeq = 0;
+      plickersPollTimer = setInterval(async () => {
         try {
-          const data = JSON.parse(e.data);
-          if (data.type === 'state_update') {
-            if (data.totalStudents) totalDisp.textContent = data.totalStudents;
-            if (data.resetScans) {
-              scannedSet.clear();
-              countDisp.textContent = '0';
-            }
+          const r = await fetch('/api/plickers/state?since=' + lastSeq);
+          if (!r.ok) return;
+          const payload = await r.json();
+          if (payload && payload.currentState) {
+            applyPlickersStateUpdate(payload.currentState);
           }
-        } catch(err) {}
-      };
+          if (payload && Array.isArray(payload.events)) {
+            payload.events.forEach(ev => {
+              if (Number(ev.seq) > lastSeq) lastSeq = Number(ev.seq);
+              if (ev.type === 'state_update') applyPlickersStateUpdate(ev);
+            });
+          } else if (payload && Number(payload.seq) > lastSeq) {
+            lastSeq = Number(payload.seq);
+          }
+        } catch(e) {}
+      }, 2500);
+    }
+
+    // EventSource Synchronization from Server (with automatic polling fallback on serverless)
+    function initSSE() {
+      try {
+        const evtSource = new EventSource('/api/plickers/events');
+        evtSource.onmessage = (e) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (data.type === 'state_update') {
+              applyPlickersStateUpdate(data);
+            }
+          } catch(err) {}
+        };
+        evtSource.onerror = () => {
+          try { evtSource.close(); } catch(e) {}
+          startPlickersPolling();
+        };
+      } catch(e) {
+        startPlickersPolling();
+      }
     }
 
     if (btnStartCam) btnStartCam.addEventListener('click', initCamera);
@@ -652,6 +689,7 @@
     });
 
     window.addEventListener('beforeunload', () => {
+      if (plickersPollTimer) { clearInterval(plickersPollTimer); plickersPollTimer = null; }
       if (stream) stream.getTracks().forEach(t => t.stop());
     });
   </script>
